@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <!--
+  PowerShell provides System.Management.Automation at runtime, only the
+  reference assembly is needed to compile and none of the package or its
+  dependencies end up in the published module.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../PowerConch.DAP.Loader/PowerConch.DAP.Loader.csproj" />
+    <!-- Published next to the module for DOTNET_STARTUP_HOOKS, see Dap/SubprocessDebugger.cs. -->
+    <ProjectReference Include="../PowerConch.DAP.StartupHook/PowerConch.DAP.StartupHook.csproj" />
+    <PackageReference Include="System.Management.Automation" ExcludeAssets="runtime" PrivateAssets="all" />
+    <!-- Hooks PowerShell to debug the runspaces a script creates, see Dap/RunspaceOpenHook.cs. -->
+    <PackageReference Include="MonoMod.RuntimeDetour" />
+  </ItemGroup>
+</Project>

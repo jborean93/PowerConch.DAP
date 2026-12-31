@@ -1,0 +1,181 @@
+name: Test PowerConch.DAP
+on:
+  push:
+    branches:
+    - main
+    tags:
+    # Tag and push the version in module/PowerConch.DAP.psd1 with:
+    #   pwsh -File ./tools/TagRelease.ps1
+    - 'v*'
+
+  pull_request:
+    branches:
+    - main
+
+permissions: {}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  POWERSHELL_TELEMETRY_OPTOUT: 1
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_NOLOGO: true
+  BUILD_CONFIGURATION: ${{ fromJSON('["Debug", "Release"]')[github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')] }}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read  # Repo checkout
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Build module
+      shell: pwsh
+      run: ./build.ps1 -Configuration $env:BUILD_CONFIGURATION -Task Build
+
+    - name: Check the tag matches the module version
+      if: startsWith(github.ref, 'refs/tags/v')
+      env:
+        TAG: ${{ github.ref_name }}
+      run: |
+        if [ ! -f "output/PowerConch.DAP.${TAG#v}.nupkg" ]; then
+          echo "::error::Tag $TAG does not match the module version, built $(ls output/*.nupkg)"
+          exit 1
+        fi
+
+    - name: Capture PowerShell Module
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: PSModule
+        path: output/*.nupkg
+
+  test:
+    name: test
+    needs:
+    - build
+    runs-on: ${{ matrix.info.os }}
+    permissions:
+      contents: read  # Repo checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        info:
+        - name: PS_7.4_x64_Windows
+          psversion: '7.4.0'
+          os: windows-latest
+        - name: PS_7.4_x64_Linux
+          psversion: '7.4.0'
+          os: ubuntu-latest
+        - name: PS_7.5_x64_Windows
+          psversion: '7.5.0'
+          os: windows-latest
+        - name: PS_7.5_x64_Linux
+          psversion: '7.5.0'
+          os: ubuntu-latest
+        - name: PS_7.6_x64_Windows
+          psversion: '7.6.0'
+          os: windows-latest
+        - name: PS_7.6_x64_Linux
+          psversion: '7.6.0'
+          os: ubuntu-latest
+        - name: PS_7.6_arm64_macOS
+          psversion: '7.6.0'
+          os: macos-latest
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Restore Built PowerShell Module
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: PSModule
+        path: output
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+      with:
+        global-json-file: global.json
+
+    - name: Run Tests
+      shell: pwsh
+      run: |
+        $buildParams = @{
+            Configuration = $env:BUILD_CONFIGURATION
+            Task = 'Test'
+            PowerShellVersion = '${{ matrix.info.psversion }}'
+            ModuleNupkg = 'output/*.nupkg'
+        }
+        ./build.ps1 @buildParams
+        exit $LASTEXITCODE
+
+    - name: Upload Test Results
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: Unit Test Results (${{ matrix.info.name }})
+        path: ./output/TestResults/Pester.xml
+
+    - name: Upload Coverage Results
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: Coverage Results (${{ matrix.info.name }})
+        path: ./output/TestResults/Coverage.cobertura.xml
+
+    - name: Upload Coverage to codecov
+      if: always()
+      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
+      with:
+        files: ./output/TestResults/Coverage.cobertura.xml
+        flags: ${{ matrix.info.name }}
+        token: ${{ secrets.CODECOV_TOKEN }}
+
+  draft:
+    name: draft release
+    needs:
+    - test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Create the draft release
+
+    steps:
+    - name: Restore Built PowerShell Module
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: PSModule
+        path: ./
+
+    - name: Create or update the draft release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+          if [ "$is_draft" != "true" ]; then
+            echo "::error::Release $TAG is already published, its assets cannot be changed. Release a new version instead."
+            exit 1
+          fi
+
+          gh release upload "$TAG" *.nupkg --clobber --repo "$GITHUB_REPOSITORY"
+        else
+          # A version with a label, like v0.1.0-preview1, is a prerelease.
+          prerelease=false
+          if [[ "$TAG" == *-* ]]; then prerelease=true; fi
+
+          gh release create "$TAG" *.nupkg \
+            --draft \
+            --prerelease="$prerelease" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes \
+            --repo "$GITHUB_REPOSITORY"
+        fi

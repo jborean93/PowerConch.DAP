@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PowerConch.DAP.Loader/PowerConch.DAP.Loader.csproj" />
+    <Project Path="src/PowerConch.DAP.StartupHook/PowerConch.DAP.StartupHook.csproj" />
+    <Project Path="src/PowerConch.DAP/PowerConch.DAP.csproj" />
+  </Folder>
+</Solution>

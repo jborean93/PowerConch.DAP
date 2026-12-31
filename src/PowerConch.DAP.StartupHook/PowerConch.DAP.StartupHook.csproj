@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!--
+    netstandard2.0 so it loads in any .NET process a debugged script starts,
+    DOTNET_STARTUP_HOOKS is inherited by all of them and a hook that fails to
+    load ends the process. It must not reference anything but the BCL.
+    -->
+    <TargetFrameworks>netstandard2.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+</Project>
