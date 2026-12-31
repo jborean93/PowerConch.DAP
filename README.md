@@ -148,7 +148,6 @@ Start-ConchDebugSession 5678 -Wait
 
 ## Known issues
 
-- Loading another module that bundles MonoMod, like PSWSMan, in a script being debugged or your profile can crash the process. A warning is shown in the debug console when this happens
 - Breakpoints are not hit in script blocks run by `ForEach-Object -Parallel`, `Start-ThreadJob`, `Start-Job` or `pwsh { }` when another block has exactly the same text. A message is shown in the debug console when this happens
 - `Debug-Runspace` and `Debug-Job` cannot be used on a runspace or job that is already being debugged
 - The terminal prompt while stopped is only for the script's own process, use the debug console for the PowerShell processes it starts

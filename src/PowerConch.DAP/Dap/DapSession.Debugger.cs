@@ -103,7 +103,6 @@ internal sealed partial class DapSession
     // Attached to this process rather than launched a script, see AttachTarget.
     private bool _attached;
     private IDisposable? _subprocessEnvironment;
-    private bool _otherMonoModWarned;
     // The clientID of the initialize request, the client the session talks to.
     private string? _clientId;
     // The launched script and the files with breakpoints, a block run from its text is looked up in them, see
@@ -239,7 +238,6 @@ internal sealed partial class DapSession
         {
             SendOutput("console", $"PowerConch: the runspaces the script opens cannot be debugged: {error}\n");
         }
-        WatchOtherMonoMod();
         WarnIfNoScriptTextSource();
 
         // The pwsh processes the script starts are debugged as child sessions.
@@ -262,40 +260,7 @@ internal sealed partial class DapSession
         }
         WarnIfHostStopsNotOwned();
         WarnIfNoScriptTextSource();
-        WatchOtherMonoMod();
         target.Attach(this);
-    }
-
-    /// <summary>
-    /// Warns of another copy of MonoMod in the process, loaded already or
-    /// while this session debugs it, see RunspaceOpenHook.IsOtherMonoMod.
-    /// </summary>
-    private void WatchOtherMonoMod()
-    {
-        AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
-        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            OnAssemblyLoad(null, new AssemblyLoadEventArgs(assembly));
-        }
-    }
-
-    private void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs e)
-    {
-        if (!RunspaceOpenHook.IsOtherMonoMod(e.LoadedAssembly))
-        {
-            return;
-        }
-        lock (_debugLock)
-        {
-            if (_otherMonoModWarned)
-            {
-                return;
-            }
-            _otherMonoModWarned = true;
-        }
-        SendOutput("console", $"PowerConch: another copy of MonoMod is loaded in this process from '{e.LoadedAssembly.Location}', " +
-            "likely by a module that uses it too. PowerConch.DAP hooks PowerShell with its own copy, two copies in one process " +
-            "can crash it, seen as SIGILL on Linux arm64 when the other copy sets up its hooks.\n");
     }
 
     // Without the field the host's own stop handlers, other than ConsoleHost's, run too.
@@ -357,7 +322,6 @@ internal sealed partial class DapSession
     private void DetachDebugger(bool uninstallHooks = true)
     {
         EndPrompt();
-        AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
         // An attached process' runspace hooks belong to SubprocessDebugger or AttachListener.
         if (uninstallHooks)
         {

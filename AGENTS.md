@@ -26,7 +26,7 @@ pwsh -NoProfile -Command {
 
 - `src/PowerConch.DAP.Adapter` is the debug adapter, a Native AOT binary. It must not reference the module or PowerShell, or use reflection based JSON serialization. Everything that needs PowerShell belongs in the process being debugged, `src/PowerConch.DAP/Dap/DapSession*.cs`.
 - `src/Shared` is compiled into both. They are released separately, so either side can be another version than the other, keep changes to `DapContract.cs` and the messages between them compatible.
-- Every use of a PowerShell internal or a MonoMod detour has a `shortcut:` comment with why and what would replace it.
+- Every use of a PowerShell internal has a `shortcut:` comment with why and what would replace it.
 - A script that is already running when a client attaches can send `stopped` before the `configurationDone` response, do not assume an order.
 - The module's dependencies are in a private `AssemblyLoadContext` that PowerShell cannot resolve types from. Cmdlet parameters, output and public properties can only use types from .NET, PowerShell or `PowerConch.DAP.dll`.
 - A `PackageReference` for a dependency to ship must not have `PrivateAssets="all"`, it is then left out of the module.

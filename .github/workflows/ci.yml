@@ -157,6 +157,18 @@ jobs:
           psversion: '7.6.0'
           os: macos-latest
           rid: osx-arm64
+        - name: PS_7.7_x64_Windows
+          psversion: '7.7.0'
+          os: windows-latest
+          rid: win-x64
+        - name: PS_7.7_x64_Linux
+          psversion: '7.7.0'
+          os: ubuntu-latest
+          rid: linux-x64
+        - name: PS_7.7_arm64_macOS
+          psversion: '7.7.0'
+          os: macos-latest
+          rid: osx-arm64
 
     steps:
     - name: Check out repository

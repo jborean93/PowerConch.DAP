@@ -275,17 +275,29 @@ $rs.Dispose()
         $messages | Get-DapOutput | Should-Be "result in ConstrainedLanguage errors 0`n"
     }
 
-    It "Warns of another copy of MonoMod loaded while the script runs" {
-        # Loading it is enough to warn, the copy does not hook anything.
-        $monoMod = [Path]::Combine((Get-Module -Name PowerConch.DAP).ModuleBase, 'bin', 'net8.0', 'MonoMod.Core.dll')
+    It "Stops in a startup script of a runspace opened with <Method>" -ForEach @(
+        @{ Method = 'Open' }
+        @{ Method = 'OpenAsync' }
+    ) {
         Set-Content -LiteralPath $outer -Value @"
-`$alc = [System.Runtime.Loader.AssemblyLoadContext]::new('other MonoMod', `$true)
-`$null = `$alc.LoadFromAssemblyPath('$monoMod')
-`$alc.Unload()
+`$iss = [initialsessionstate]::CreateDefault2()
+`$null = `$iss.StartupScripts.Add('$inner')
+`$rs = [runspacefactory]::CreateRunspace(`$iss)
+`$rs.$Method()
+while (`$rs.RunspaceAvailability -ne 'Available') { Start-Sleep -Milliseconds 20 }
+`$rs.Dispose()
 "@
-        $messages = Invoke-DapLaunch -Session $session -Arguments @{ script = $outer; console = 'internalConsole' }
+        $null = Start-DapDebugLaunch -Session $session -Arguments @{ script = $outer; console = 'internalConsole' } -Breakpoint 2 -BreakpointPath $inner
 
-        $messages | Get-DapOutput -Category console | Should-BeLikeString "PowerConch: another copy of MonoMod*from '$monoMod'*"
+        $stopped = Wait-DapStopped -Session $session
+        $stopped.body.reason | Should-Be breakpoint
+        $frames = @(Get-DapStackFrame -Session $session)
+        $frames[0].source.path | Should-Be $inner
+        $frames[0].line | Should-Be 2
+
+        Send-DapContinue -Session $session
+        $messages = @(Read-DapMessageUntil -Session $session -Event terminated)
+        ($messages | Where-Object event -EQ exited).body.exitCode | Should-Be 0
     }
 
     It "Ends while a runspace the script opened is still opening" {

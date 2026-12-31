@@ -19,7 +19,5 @@
     <!-- Published next to the module for DOTNET_STARTUP_HOOKS, see Dap/SubprocessDebugger.cs. -->
     <ProjectReference Include="../PowerConch.DAP.StartupHook/PowerConch.DAP.StartupHook.csproj" />
     <PackageReference Include="System.Management.Automation" ExcludeAssets="runtime" PrivateAssets="all" />
-    <!-- Hooks PowerShell to debug the runspaces a script creates, see Dap/RunspaceOpenHook.cs. -->
-    <PackageReference Include="MonoMod.RuntimeDetour" />
   </ItemGroup>
 </Project>

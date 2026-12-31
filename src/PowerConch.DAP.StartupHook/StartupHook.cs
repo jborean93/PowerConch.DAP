@@ -6,8 +6,8 @@ using System.Reflection;
 /// Run by .NET before Main in each process started with DOTNET_STARTUP_HOOKS,
 /// PowerConch.DAP sets it for the processes a debugged script starts. In a
 /// pwsh it loads the module like its psm1 does, through
-/// PowerConch.DAP.Loader into the module's load context so MonoMod and the
-/// module's other dependencies stay out of the default one, and starts
+/// PowerConch.DAP.Loader into the module's load context so its
+/// dependencies stay out of the default one, and starts
 /// PowerConch.DAP.SubprocessDebugger. Any other process is left alone.
 /// </summary>
 /// <remarks>

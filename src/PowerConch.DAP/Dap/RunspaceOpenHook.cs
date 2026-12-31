@@ -1,8 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics.Tracing;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
-using System.Runtime.Loader;
-using MonoMod.RuntimeDetour;
+using System.Runtime.CompilerServices;
 
 namespace PowerConch.DAP;
 
@@ -11,39 +12,23 @@ namespace PowerConch.DAP;
 /// anything, so a debug session can set its breakpoints and handle its stops.
 /// </summary>
 /// <remarks>
-/// shortcut: PowerShell has no public event for a new runspace, this detours
-/// the private LocalRunspace.DoOpenHelper with MonoMod. Replace it once
-/// PowerShell has one.
+/// shortcut: PowerShell has no public event for a new runspace. Its event
+/// source writes OpenRunspaceStart on the thread that opens one, listeners are
+/// called there before the open carries on. The event does not say which
+/// runspace it is, so each unopened one in the internal Runspace.RunspaceList
+/// gets a StateChanged handler. Replace it once PowerShell has an event.
 /// </remarks>
 internal static class RunspaceOpenHook
 {
+    private const string EventSourceName = "Microsoft-PowerShell-Runspaces";
+
     private static readonly object s_lock = new();
-    private static Hook? s_hook;
-    // Read without s_lock by the hook. Disposing the hook waits for the calls in it to end, a call that waits for the
-    // lock Uninstall holds never would.
+    private static readonly ConditionalWeakTable<Runspace, object?> s_watched = [];
+    private static Listener? s_listener;
+    private static Func<IReadOnlyList<Runspace>>? s_getRunspaces;
     private static volatile Action<Runspace>? s_callback;
 
-    public static bool IsInstalled
-    {
-        get
-        {
-            lock (s_lock)
-            {
-                return s_callback is not null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Whether the assembly is a copy of MonoMod other than this module's.
-    /// Two copies in a process can crash it, once this module's copy hooked
-    /// something another copy setting up its own hooks has been seen to end
-    /// the process with SIGILL on Linux arm64, even after this one's hook was
-    /// removed.
-    /// </summary>
-    public static bool IsOtherMonoMod(Assembly assembly)
-        => assembly.GetName().Name == "MonoMod.Core"
-            && AssemblyLoadContext.GetLoadContext(assembly) != AssemblyLoadContext.GetLoadContext(typeof(Hook).Assembly);
+    public static bool IsInstalled => s_callback is not null;
 
     /// <summary>Starts calling back, returns why it cannot if the hook failed.</summary>
     public static string? Install(Action<Runspace> callback)
@@ -52,16 +37,24 @@ internal static class RunspaceOpenHook
         {
             try
             {
-                MethodInfo target = typeof(Runspace).Assembly
-                    .GetType("System.Management.Automation.Runspaces.LocalRunspace")
-                    ?.GetMethod("DoOpenHelper", BindingFlags.NonPublic | BindingFlags.Instance, Type.EmptyTypes)
-                    ?? throw new MissingMethodException("LocalRunspace.DoOpenHelper was not found in this PowerShell version");
-                s_hook ??= new Hook(target, OnDoOpenHelper);
+                s_getRunspaces ??= typeof(Runspace)
+                    .GetProperty("RunspaceList", BindingFlags.NonPublic | BindingFlags.Static)
+                    ?.GetMethod?.CreateDelegate<Func<IReadOnlyList<Runspace>>>()
+                    ?? throw new MissingMethodException("Runspace.RunspaceList was not found in this PowerShell version");
+                Type source = typeof(Runspace).Assembly.GetType("System.Management.Automation.Runspaces.RunspaceEventSource")
+                    ?? throw new TypeLoadException("RunspaceEventSource was not found in this PowerShell version");
+                RuntimeHelpers.RunClassConstructor(source.TypeHandle);
                 s_callback = callback;
+                s_listener ??= new Listener();
+                if (!s_listener.Enabled)
+                {
+                    throw new NotSupportedException($"The {EventSourceName} event source was not found");
+                }
                 return null;
             }
             catch (Exception e)
             {
+                Uninstall();
                 return e.Message;
             }
         }
@@ -72,27 +65,67 @@ internal static class RunspaceOpenHook
         lock (s_lock)
         {
             s_callback = null;
-            s_hook?.Dispose();
-            s_hook = null;
+            s_listener?.Dispose();
+            s_listener = null;
         }
     }
 
-    // The self parameter is object as LocalRunspace is internal.
-    private static void OnDoOpenHelper(Action<object> orig, object self)
+    private static void OnOpening()
     {
-        orig(self);
+        foreach (Runspace runspace in s_getRunspaces!())
+        {
+            if (runspace.GetType().Name == "LocalRunspace"
+                && runspace.RunspaceStateInfo.State == RunspaceState.BeforeOpen
+                && s_watched.TryAdd(runspace, null))
+            {
+                runspace.StateChanged += OnStateChanged;
+            }
+        }
+    }
 
-        Action<Runspace>? callback = s_callback;
+    private static void OnStateChanged(object? sender, RunspaceStateEventArgs e)
+    {
+        if (e.RunspaceStateInfo.State != RunspaceState.Opened || sender is not Runspace runspace)
+        {
+            return;
+        }
+        runspace.StateChanged -= OnStateChanged;
         try
         {
-            if (self is Runspace runspace && runspace.RunspaceStateInfo.State == RunspaceState.Opened)
-            {
-                callback?.Invoke(runspace);
-            }
+            s_callback?.Invoke(runspace);
         }
         catch (Exception)
         {
             // Debugging the runspace must never break opening it.
+        }
+    }
+
+    private sealed class Listener : EventListener
+    {
+        public bool Enabled { get; private set; }
+
+        protected override void OnEventSourceCreated(EventSource eventSource)
+        {
+            if (eventSource.Name == EventSourceName)
+            {
+                EnableEvents(eventSource, EventLevel.LogAlways);
+                Enabled = true;
+            }
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData)
+        {
+            try
+            {
+                if (eventData.EventName == "OpenRunspaceStart")
+                {
+                    OnOpening();
+                }
+            }
+            catch (Exception)
+            {
+                // Debugging the runspace must never break opening it.
+            }
         }
     }
 }
