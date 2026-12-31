@@ -19,7 +19,9 @@ internal static class RunspaceOpenHook
 {
     private static readonly object s_lock = new();
     private static Hook? s_hook;
-    private static Action<Runspace>? s_callback;
+    // Read without s_lock by the hook. Disposing the hook waits for the calls in it to end, a call that waits for the
+    // lock Uninstall holds never would.
+    private static volatile Action<Runspace>? s_callback;
 
     public static bool IsInstalled
     {
@@ -80,11 +82,7 @@ internal static class RunspaceOpenHook
     {
         orig(self);
 
-        Action<Runspace>? callback;
-        lock (s_lock)
-        {
-            callback = s_callback;
-        }
+        Action<Runspace>? callback = s_callback;
         try
         {
             if (self is Runspace runspace && runspace.RunspaceStateInfo.State == RunspaceState.Opened)

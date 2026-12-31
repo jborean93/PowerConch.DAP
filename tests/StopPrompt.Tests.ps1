@@ -89,7 +89,9 @@ BeforeAll {
             }
             Start-Sleep -Milliseconds 100
         }
-        throw "The terminal did not show '$Text': $(Get-Content -LiteralPath $script:TerminalLog -Raw)"
+        # The test results are XML, which cannot have control characters like the escape in it.
+        $shown = (Get-Content -LiteralPath $script:TerminalLog -Raw) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '?'
+        throw "The terminal did not show '$Text': $shown"
     }
 }
 
@@ -190,6 +192,10 @@ $a = 'second'
         $first = Start-TerminalLaunch -Session $session -Script $script -Breakpoint 4
         $second = Read-UntilMessage -Session $session -Until { $args[0].event -eq 'stopped' } | Select-Object -Last 1
         $first.body.threadId -ne $second.body.threadId | Should-BeTrue
+        # When the first one's prompt was already reading the key that ends it is asked for after the stop. The stopped
+        # thread answers this after it asked, so the key was typed.
+        $seq = Send-DapRequest -Session $session -Command stackTrace -Arguments @{ threadId = $second.body.threadId }
+        $null = Read-UntilMessage -Session $session -Until { $args[0].type -eq 'response' -and $args[0].request_seq -eq $seq }
 
         # The last one to stop has the prompt, once it resumes the other one does.
         Wait-TerminalText -Text "[runspace $($second.body.threadId)] PS "

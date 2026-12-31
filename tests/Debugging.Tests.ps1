@@ -168,7 +168,8 @@ Describe "Stepping with the <Console> console" -ForEach @(
 
     It "Pauses a running script" {
         $started = [Path]::Combine($TestDrive, "started-$Console")
-        Set-Content -LiteralPath $script -Value "`$null = New-Item '$started'; while (`$true) { Start-Sleep -Milliseconds 20 }"
+        # The first Start-Sleep imports its module, the pause could stop in that module's manifest.
+        Set-Content -LiteralPath $script -Value "Start-Sleep -Milliseconds 1; `$null = New-Item '$started'; while (`$true) { Start-Sleep -Milliseconds 20 }"
         $null = Start-DapDebugLaunch -Session $session -Arguments $launchArgs
         Wait-Path $started
 
@@ -331,7 +332,8 @@ Test-Inner -Arg 'value'
         }
 
         $response.success | Should-BeTrue
-        $response.body.result | Should-Be "host value`nwarned`n20`nout"
+        # Out-String uses the newline of the platform.
+        $response.body.result | Should-Be ('host value', 'warned', '20', 'out' -join [Environment]::NewLine)
         $response.body.variablesReference | Should-Be 0
     }
 

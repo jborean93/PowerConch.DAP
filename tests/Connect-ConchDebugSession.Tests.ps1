@@ -245,20 +245,21 @@ Describe "Connect-ConchDebugSession connection" {
 Describe "Unix domain sockets" {
     It "Connects to a socket" {
         # The path is relative to the PowerShell location, which is not the process' working directory.
+        # The names are short, the temp path on macOS is about half of the 104 characters a socket path can have.
         $dir = [Path]::Combine([Path]::GetTempPath(), "powerconch-$([Guid]::NewGuid().ToString('N'))")
         $null = New-Item -Path $dir -ItemType Directory
         $listener = [System.Net.Sockets.Socket]::new('Unix', 'Stream', 'Unspecified')
         $ps = [PowerShell]::Create()
         $stream = $null
         try {
-            $listener.Bind([System.Net.Sockets.UnixDomainSocketEndPoint]::new([Path]::Combine($dir, 'connect.sock')))
+            $listener.Bind([System.Net.Sockets.UnixDomainSocketEndPoint]::new([Path]::Combine($dir, 'c.sock')))
             $listener.Listen(1)
             $accept = $listener.AcceptAsync()
             $async = $ps.AddScript({
                     param ($ModulePath, $Location)
                     Import-Module -Name $ModulePath
                     Set-Location -LiteralPath $Location
-                    Connect-ConchDebugSession -UnixSocketPath connect.sock
+                    Connect-ConchDebugSession -UnixSocketPath c.sock
                 }).AddArgument((Get-Module -Name PowerConch.DAP).Path).AddArgument($dir).BeginInvoke()
 
             $accept.Wait(30000) | Should-BeTrue

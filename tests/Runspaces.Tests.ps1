@@ -288,6 +288,22 @@ $rs.Dispose()
         $messages | Get-DapOutput -Category console | Should-BeLikeString "PowerConch: another copy of MonoMod*from '$monoMod'*"
     }
 
+    It "Ends while a runspace the script opened is still opening" {
+        $started = [Path]::Combine($TestDrive, 'opening-started')
+        $slow = [Path]::Combine($TestDrive, 'slow.ps1')
+        Set-Content -LiteralPath $slow -Value "`$null = New-Item '$started'; Start-Sleep -Seconds 1"
+        Set-Content -LiteralPath $outer -Value @"
+`$iss = [initialsessionstate]::CreateDefault2()
+`$null = `$iss.StartupScripts.Add('$slow')
+`$rs = [runspacefactory]::CreateRunspace(`$iss)
+`$rs.OpenAsync()
+while (-not (Test-Path -LiteralPath '$started')) { Start-Sleep -Milliseconds 20 }
+"@
+        $messages = Invoke-DapLaunch -Session $session -Arguments @{ script = $outer; console = 'internalConsole' }
+
+        ($messages | Where-Object event -EQ exited).body.exitCode | Should-Be 0
+    }
+
     It "Stops a runspace that is stopped on disconnect" {
         Set-Content -LiteralPath $outer -Value @"
 `$ps = [powershell]::Create()

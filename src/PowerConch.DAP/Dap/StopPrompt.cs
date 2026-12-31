@@ -35,8 +35,9 @@ internal static class StopPrompt
                 return s_readLine is not null;
             }
 
+            // PSReadLine before 2.4, like in PowerShell 7.4 and 7.5, has a 2 at the end of its assembly's name.
             Type? psrl = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(a => a.GetName().Name == "Microsoft.PowerShell.PSReadLine")
+                .FirstOrDefault(a => a.GetName().Name is "Microsoft.PowerShell.PSReadLine" or "Microsoft.PowerShell.PSReadLine2")
                 ?.GetType("Microsoft.PowerShell.PSConsoleReadLine");
             if (psrl is null)
             {

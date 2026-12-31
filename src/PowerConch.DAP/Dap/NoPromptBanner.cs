@@ -167,8 +167,21 @@ internal static class NoPromptBanner
     // The console of a process whose stdout is not the terminal has a made up width, the terminal's is asked for.
     private static int GetTerminalWidth(SafeFileHandle handle)
     {
-        ulong request = OperatingSystem.IsMacOS() ? 0x40087468UL : 0x5413UL;
-        return ioctl((int)handle.DangerousGetHandle(), request, out WindowSize size) == 0 ? size.Columns : 0;
+        int fd = (int)handle.DangerousGetHandle();
+        WindowSize size;
+        int result;
+        if (OperatingSystem.IsMacOS())
+        {
+            const ulong request = 0x40087468UL;
+            result = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? ioctl_macos_arm64(fd, request, 0, 0, 0, 0, 0, 0, out size)
+                : ioctl(fd, request, out size);
+        }
+        else
+        {
+            result = ioctl(fd, 0x5413UL, out size);
+        }
+        return result == 0 ? size.Columns : 0;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -183,6 +196,12 @@ internal static class NoPromptBanner
     // TIOCGWINSZ, the window size of a terminal.
     [DllImport("libc", SetLastError = true)]
     private static extern int ioctl(int fd, ulong request, out WindowSize size);
+
+    // ioctl is variadic, on macOS arm64 those arguments are always on the stack but a P/Invoke passes the first eight
+    // in registers. The unused ones fill the registers so the size is on the stack.
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int ioctl_macos_arm64(
+        int fd, ulong request, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, out WindowSize size);
 
     // Must be called with s_lock.
     private static void Write(string value)

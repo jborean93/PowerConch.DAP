@@ -101,7 +101,8 @@ internal sealed class AttachListener
             Socket socket;
             try
             {
-                socket = _socket.Accept();
+                // Not Accept, on macOS disposing a Unix domain socket does not end one that is blocked and waits for it.
+                socket = _socket.AcceptAsync().GetAwaiter().GetResult();
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException)
             {
