@@ -100,6 +100,32 @@ Describe "Start-ConchDebugSession" {
         Read-Line $target.Process | Should-Be 'end 2'
     }
 
+    It "Answers a client that disconnects once the process is exiting" {
+        $target = Start-AttachProcess exit.ps1 $waitScript
+        $session = Connect-AttachProcess $target
+        Start-DapAttach -Session $session -Path $target.Script
+        $null = Read-DapMessageUntil -Session $session -Event terminated
+
+        # Without waiting for the client the process is long gone by now, on Windows also with the events not read yet.
+        Start-Sleep -Milliseconds 300
+        (Invoke-DapRequest -Session $session -Command disconnect).success | Should-BeTrue
+
+        $target.Process.WaitForExit(30000) | Should-BeTrue
+        $target.Process.ExitCode | Should-Be 3
+    }
+
+    It "Exits when the client does not disconnect" {
+        $target = Start-AttachProcess exit.ps1 $waitScript
+        $session = Connect-AttachProcess $target
+        Start-DapAttach -Session $session -Path $target.Script
+        $null = Read-DapMessageUntil -Session $session -Event terminated
+
+        $target.Process.WaitForExit(10000) | Should-BeTrue
+        $target.Process.ExitCode | Should-Be 3
+        # Closed, not reset.
+        Read-DapMessage -Session $session | Should-BeNull
+    }
+
     It "Attaches through the adapter with <Case>" -ForEach @(
         @{ Case = 'a port'; Unix = $false }
         @{ Case = 'a Unix domain socket'; Unix = $true }

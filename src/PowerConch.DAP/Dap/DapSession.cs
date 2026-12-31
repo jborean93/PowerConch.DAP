@@ -21,11 +21,17 @@ internal sealed partial class DapSession
     // The thread of the runspace the launched script runs in, the runspaces it opens get the next ids.
     private const int ThreadId = 1;
 
+    // How long a process that is exiting waits for the client to disconnect.
+    private static readonly TimeSpan s_exitTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly Stream _connection;
     private readonly DapStream _stream;
     private readonly string _defaultCwd;
     private readonly BlockingCollection<Action> _pipelineWork = [];
     private readonly object _stateLock = new();
     private readonly ManualResetEventSlim _scriptDone = new();
+    // Set once the client disconnected and has its response.
+    private readonly ManualResetEventSlim _clientDone = new();
     private LaunchInfo? _launch;
     private PowerShell? _ps;
     // Also read by the debugger stop handler under its own lock.
@@ -54,6 +60,7 @@ internal sealed partial class DapSession
 
     public DapSession(Stream stream, string defaultCwd)
     {
+        _connection = stream;
         _stream = new DapStream(stream);
         _defaultCwd = defaultCwd;
     }
@@ -86,6 +93,7 @@ internal sealed partial class DapSession
         }
         finally
         {
+            _clientDone.Set();
             // However the client went away the script is stopped, an attached process is left running.
             if (_attached)
             {

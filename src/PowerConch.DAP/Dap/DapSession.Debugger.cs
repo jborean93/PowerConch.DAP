@@ -339,11 +339,18 @@ internal sealed partial class DapSession
         DetachDebugger(uninstallHooks: false);
     }
 
-    /// <summary>Tells the client this process is exiting.</summary>
+    /// <summary>
+    /// Tells the client this process is exiting and gives it a moment to
+    /// disconnect. The connection is closed here as Windows resets one that is
+    /// still open when the process ends, the client then loses the events it
+    /// has not read yet.
+    /// </summary>
     internal void ProcessExited(int exitCode)
     {
         SendEvent("exited", new JsonObject { ["exitCode"] = exitCode });
         SendEvent("terminated");
+        _clientDone.Wait(s_exitTimeout);
+        _connection.Dispose();
     }
 
     /// <summary>Called on the script's thread once it ended, leaves the debuggers like they were.</summary>
