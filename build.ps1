@@ -29,7 +29,14 @@ param(
 
     [Parameter()]
     [string]
-    $AdapterBinary
+    $AdapterBinary,
+
+    # Builds the debug adapter for Linux in a container with the oldest version
+    # of this libc that is supported, the default builds it on this machine.
+    [Parameter()]
+    [ValidateSet('glibc', 'musl')]
+    [string]
+    $AdapterLibc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +45,10 @@ $ErrorActionPreference = 'Stop'
 
 $manifestPath = ([Path]::Combine($PSScriptRoot, 'manifest.psd1'))
 $Manifest = [Manifest]::new($Configuration, $PowerShellVersion, $PowerShellArch, $manifestPath)
+
+if ($AdapterLibc) {
+    $Manifest.SetAdapterLibc($AdapterLibc)
+}
 
 if ($ModuleNupkg) {
     # Only the nupkg contents should be present, not a previous build.

@@ -163,5 +163,8 @@ pwsh -File ./build.ps1 -Task Test
 
 The debug adapter is compiled with Native AOT, which needs a C toolchain, see its [prerequisites](https://aka.ms/nativeaot-prerequisites).
 It can only be built for the platform the build runs on.
+
+The Linux binaries of a release are built in a container so they run on older distros, add `-AdapterLibc glibc` or `-AdapterLibc musl` to do the same with Podman, or Docker.
+
 The module is in `output/PowerConch.DAP` and the debug adapter in `output/adapter`.
 Use `-Task BuildModule` or `-Task BuildAdapter` to build only one of them.

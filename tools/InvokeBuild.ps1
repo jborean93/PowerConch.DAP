@@ -59,18 +59,61 @@ task BuildAdapter {
         'publish'
         '--configuration', $Manifest.Configuration
         '--runtime', $Manifest.AdapterRid
-        '--output', $Manifest.AdapterPath
         '--verbosity', 'quiet'
         '-nologo'
         "-p:Version=$($Manifest.ReleaseVersion)"
     )
-    dotnet @arguments $Manifest.AdapterProjectPath
-    if ($LASTEXITCODE) {
-        throw "Failed to compile the debug adapter, see https://aka.ms/nativeaot-prerequisites for what it needs"
+    if ($Manifest.AdapterLibc) {
+        $container = Get-Command -Name podman, docker -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+        if (-not $container) {
+            throw "Building the debug adapter for $($Manifest.AdapterLibc) needs podman or docker"
+        }
+
+        $image = "powerconch-dap-build-$($Manifest.AdapterLibc)"
+        $dockerImageRoot = [Path]::Combine($PSScriptRoot, 'docker')
+        $containerImagePath = [Path]::Combine($dockerImageRoot, "$($Manifest.AdapterLibc).Dockerfile")
+        & $container build --tag $image --file $containerImagePath $dockerImageRoot
+        if ($LASTEXITCODE) {
+            throw "Failed to build the container image $image"
+        }
+
+        # Created here as docker would create it as root.
+        New-Item -Path $Manifest.AdapterPath -ItemType Directory | Out-Null
+        $runArguments = @(
+            'run', '--rm'
+            # SELinux, like on Fedora, otherwise denies access to the volumes.
+            '--security-opt', 'label=disable'
+            # The root of a rootless podman container is already the current user, another user could not write the output.
+            if (-not $IsWindows -and $container.Name -ne 'podman') {
+                '--user', "$(id -u):$(id -g)"
+            }
+            # The source is read only, the obj folders have paths of this machine that do not work in the container.
+            '--volume', "$($Manifest.RepositoryPath):/source:ro"
+            '--volume', "$($Manifest.AdapterPath):/output"
+            '--env', 'HOME=/tmp'
+            '--workdir', '/source'
+            $image
+        )
+        $project = "src/$(Split-Path -Path $Manifest.AdapterProjectPath -Leaf)"
+        & $container @runArguments dotnet @arguments --artifacts-path /tmp/artifacts --output /output $project
+        if ($LASTEXITCODE) {
+            throw "Failed to compile the debug adapter in the container"
+        }
+
+        & $container @runArguments /output/powerconch-dap --version
+        if ($LASTEXITCODE) {
+            throw "The debug adapter failed to run in the container it was built in"
+        }
+    }
+    else {
+        dotnet @arguments --output $Manifest.AdapterPath $Manifest.AdapterProjectPath
+        if ($LASTEXITCODE) {
+            throw "Failed to compile the debug adapter, see https://aka.ms/nativeaot-prerequisites for what it needs"
+        }
     }
 
     # The file a release has, the name says which platform it is for.
-    $extension = $IsWindows ? '.exe' : ''
+    $extension = $Manifest.AdapterRid.StartsWith('win-') ? '.exe' : ''
     $releaseName = "powerconch-dap-$($Manifest.ReleaseVersion)-$($Manifest.AdapterRid)$extension"
     $copyParams = @{
         LiteralPath = [Path]::Combine($Manifest.AdapterPath, "powerconch-dap$extension")
@@ -99,64 +142,64 @@ task BuildDocs {
         $commandFiles = Measure-PlatyPSMarkdown -Path ([Path]::Combine($moduleDocs, '*.md')) |
             Where-Object { $_.FileType -band 'CommandHelp' } |
             Select-Object -ExpandProperty FilePath
-        $commandHelp = Import-MarkdownCommandHelp -Path $commandFiles
+            $commandHelp = Import-MarkdownCommandHelp -Path $commandFiles
 
-        # Export-MamlCommandHelp writes to a sub folder named after the
-        # module, stage it and move the xml into the culture folder.
-        $stagingPath = [Path]::Combine($Manifest.OutputPath, 'maml', $_.Name)
-        if (Test-Path -LiteralPath $stagingPath) {
-            Remove-Item -LiteralPath $stagingPath -Recurse -Force
-        }
-        Export-MamlCommandHelp -CommandHelp $commandHelp -OutputFolder $stagingPath -Force |
-            Move-Item -Destination $outputPath -Force
-
-        # PlatyPS no longer converts about topics, the help system reads the
-        # markdown as plain text just fine.
-        Get-ChildItem -LiteralPath $moduleDocs -Filter 'about_*.md' -File | ForEach-Object {
-            $dest = [Path]::Combine($outputPath, "$($_.BaseName).help.txt")
-            Copy-Item -LiteralPath $_.FullName -Destination $dest
-        }
-    }
-}
-
-task Package {
-    $repoParams = @{
-        Name = "$($Manifest.Module.Name)-Local"
-        Uri = $Manifest.OutputPath
-        Trusted = $true
-        Force = $true
-    }
-    Register-PSResourceRepository @repoParams
-    try {
-        Publish-PSResource -Path $Manifest.ReleasePath -Repository $repoParams.Name -SkipModuleManifestValidate
-    }
-    finally {
-        Unregister-PSResourceRepository -Name $repoParams.Name
-    }
-}
-
-#endregion Build
-
-#region Test
-
-task TestSetup {
-    $wildcardBase = ".*$([regex]::Escape([Path]::DirectorySeparatorChar))"
-    $watchFolder = [Path]::Combine($Manifest.ReleasePath, 'bin', $Manifest.TestFramework)
-
-    # This is used in unit tests to restrict the coverage collector to only the
-    # module assemblies. Only the dlls with a pdb file are generated by us. We
-    # cannot rely on the default in case external pdbs are found by dotnet.
-    # The integration tests ignore this option as PesterTests instruments the
-    # same assemblies explicitly.
-    # The Loader is ALC boilerplate and is excluded from coverage. The StartupHook
-    # is loaded by the pwsh processes the tests start, an instrumented copy could
-    # fail to load there and a startup hook that fails ends the process.
-    $includedAssemblies = @(
-        Get-ChildItem -LiteralPath $watchFolder -Filter "*.pdb" |
-            Where-Object BaseName -NotIn "$($Manifest.DotnetProject).Loader", "$($Manifest.DotnetProject).StartupHook" |
-            ForEach-Object {
-                "$wildcardBase$([regex]::Escape($_.BaseName))\.dll$"
+            # Export-MamlCommandHelp writes to a sub folder named after the
+            # module, stage it and move the xml into the culture folder.
+            $stagingPath = [Path]::Combine($Manifest.OutputPath, 'maml', $_.Name)
+            if (Test-Path -LiteralPath $stagingPath) {
+                Remove-Item -LiteralPath $stagingPath -Recurse -Force
             }
+            Export-MamlCommandHelp -CommandHelp $commandHelp -OutputFolder $stagingPath -Force |
+                Move-Item -Destination $outputPath -Force
+
+                # PlatyPS no longer converts about topics, the help system reads the
+                # markdown as plain text just fine.
+                Get-ChildItem -LiteralPath $moduleDocs -Filter 'about_*.md' -File | ForEach-Object {
+                    $dest = [Path]::Combine($outputPath, "$($_.BaseName).help.txt")
+                    Copy-Item -LiteralPath $_.FullName -Destination $dest
+                }
+            }
+        }
+
+        task Package {
+            $repoParams = @{
+                Name = "$($Manifest.Module.Name)-Local"
+                Uri = $Manifest.OutputPath
+                Trusted = $true
+                Force = $true
+            }
+            Register-PSResourceRepository @repoParams
+            try {
+                Publish-PSResource -Path $Manifest.ReleasePath -Repository $repoParams.Name -SkipModuleManifestValidate
+            }
+            finally {
+                Unregister-PSResourceRepository -Name $repoParams.Name
+            }
+        }
+
+        #endregion Build
+
+        #region Test
+
+        task TestSetup {
+            $wildcardBase = ".*$([regex]::Escape([Path]::DirectorySeparatorChar))"
+            $watchFolder = [Path]::Combine($Manifest.ReleasePath, 'bin', $Manifest.TestFramework)
+
+            # This is used in unit tests to restrict the coverage collector to only the
+            # module assemblies. Only the dlls with a pdb file are generated by us. We
+            # cannot rely on the default in case external pdbs are found by dotnet.
+            # The integration tests ignore this option as PesterTests instruments the
+            # same assemblies explicitly.
+            # The Loader is ALC boilerplate and is excluded from coverage. The StartupHook
+            # is loaded by the pwsh processes the tests start, an instrumented copy could
+            # fail to load there and a startup hook that fails ends the process.
+            $includedAssemblies = @(
+                Get-ChildItem -LiteralPath $watchFolder -Filter "*.pdb" |
+                    Where-Object BaseName -NotIn "$($Manifest.DotnetProject).Loader", "$($Manifest.DotnetProject).StartupHook" |
+                    ForEach-Object {
+                        "$wildcardBase$([regex]::Escape($_.BaseName))\.dll$"
+                    }
     )
 
     $config = @{

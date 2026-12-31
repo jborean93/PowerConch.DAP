@@ -20,6 +20,7 @@ class Manifest {
     [string]$Configuration
 
     [string]$RepositoryPath
+    [string]$AdapterLibc
     [string]$AdapterPath
     [string]$AdapterProjectPath
     [string]$AdapterRid
@@ -165,6 +166,13 @@ class Manifest {
                 break
             }
         }
+    }
+
+    # Builds the adapter for Linux in the container of the libc.
+    [void] SetAdapterLibc([string]$Libc) {
+        $arch = [RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+        $this.AdapterLibc = $Libc
+        $this.AdapterRid = $Libc -eq 'musl' ? "linux-musl-$arch" : "linux-$arch"
     }
 }
 

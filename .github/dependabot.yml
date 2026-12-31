@@ -14,3 +14,20 @@ updates:
     github-actions:
       patterns:
       - '*'
+
+# The images the Linux debug adapter is built in, only the digest is updated.
+- package-ecosystem: docker
+  directory: /tools/docker
+  schedule:
+    interval: weekly
+  cooldown:
+    default-days: 7
+  ignore:
+  - dependency-name: '*'
+    update-types:
+    - version-update:semver-major
+    - version-update:semver-minor
+  groups:
+    docker:
+      patterns:
+      - '*'

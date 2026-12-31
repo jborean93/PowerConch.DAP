@@ -40,6 +40,7 @@ pwsh -NoProfile -Command {
 - Add a line to `CHANGELOG.md` for anything a user would notice.
 - Keep `.ps1` files ASCII without a BOM.
 - Pin GitHub Actions to a commit SHA with the version as a comment.
+- The images in `tools/docker` set the oldest libc the Linux adapter runs on. Only move to a newer distro once the current one is out of support, and update the versions in `README.md`.
 
 ## Releasing
 
