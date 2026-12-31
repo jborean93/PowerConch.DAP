@@ -310,12 +310,7 @@ internal sealed partial class DapSession
     /// <summary>Reads the injectScriptBlockSource argument of a launch or attach request.</summary>
     private void SetInjectScriptBlockSource(JsonObject args, string command)
     {
-        bool value = args["injectScriptBlockSource"] switch
-        {
-            null => true,
-            JsonValue v when v.TryGetValue(out bool b) => b,
-            _ => throw new ArgumentException($"The {command} injectScriptBlockSource must be true or false"),
-        };
+        bool value = args.GetBool(command, "injectScriptBlockSource", defaultValue: true);
         lock (_debugLock)
         {
             _injectScriptBlockSource = value;

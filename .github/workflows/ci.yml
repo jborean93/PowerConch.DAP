@@ -36,7 +36,7 @@ jobs:
 
     - name: Build module
       shell: pwsh
-      run: ./build.ps1 -Configuration $env:BUILD_CONFIGURATION -Task Build
+      run: ./build.ps1 -Configuration $env:BUILD_CONFIGURATION -Task BuildModule
 
     - name: Check the tag matches the module version
       if: startsWith(github.ref, 'refs/tags/v')
@@ -54,10 +54,60 @@ jobs:
         name: PSModule
         path: output/*.nupkg
 
+  adapter:
+    name: adapter ${{ matrix.info.rid }}
+    # Native AOT cannot compile for another OS, each is built on its own.
+    runs-on: ${{ matrix.info.os }}
+    permissions:
+      contents: read  # Repo checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        info:
+        # The oldest Ubuntu there is as the binary needs the glibc it was linked with or newer.
+        # TODO: Look at using container for not relying on GHA runner versions
+        - rid: linux-x64
+          os: ubuntu-22.04
+        - rid: linux-arm64
+          os: ubuntu-22.04-arm
+        - rid: osx-arm64
+          os: macos-latest
+        - rid: win-x64
+          os: windows-latest
+        - rid: win-arm64
+          os: windows-11-arm
+
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+      with:
+        global-json-file: global.json
+
+    - name: Install the Native AOT prerequisites
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+    - name: Build debug adapter
+      shell: pwsh
+      run: ./build.ps1 -Configuration $env:BUILD_CONFIGURATION -Task BuildAdapter
+
+    - name: Capture debug adapter
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: Adapter-${{ matrix.info.rid }}
+        path: output/powerconch-dap-*
+        if-no-files-found: error
+
   test:
     name: test
     needs:
     - build
+    - adapter
     runs-on: ${{ matrix.info.os }}
     permissions:
       contents: read  # Repo checkout
@@ -68,24 +118,31 @@ jobs:
         - name: PS_7.4_x64_Windows
           psversion: '7.4.0'
           os: windows-latest
+          rid: win-x64
         - name: PS_7.4_x64_Linux
           psversion: '7.4.0'
           os: ubuntu-latest
+          rid: linux-x64
         - name: PS_7.5_x64_Windows
           psversion: '7.5.0'
           os: windows-latest
+          rid: win-x64
         - name: PS_7.5_x64_Linux
           psversion: '7.5.0'
           os: ubuntu-latest
+          rid: linux-x64
         - name: PS_7.6_x64_Windows
           psversion: '7.6.0'
           os: windows-latest
+          rid: win-x64
         - name: PS_7.6_x64_Linux
           psversion: '7.6.0'
           os: ubuntu-latest
+          rid: linux-x64
         - name: PS_7.6_arm64_macOS
           psversion: '7.6.0'
           os: macos-latest
+          rid: osx-arm64
 
     steps:
     - name: Check out repository
@@ -97,6 +154,12 @@ jobs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
       with:
         name: PSModule
+        path: output
+
+    - name: Restore Built debug adapter
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: Adapter-${{ matrix.info.rid }}
         path: output
 
     - name: Set up .NET
@@ -112,6 +175,7 @@ jobs:
             Task = 'Test'
             PowerShellVersion = '${{ matrix.info.psversion }}'
             ModuleNupkg = 'output/*.nupkg'
+            AdapterBinary = 'output/powerconch-dap-*'
         }
         ./build.ps1 @buildParams
         exit $LASTEXITCODE
@@ -154,6 +218,13 @@ jobs:
         name: PSModule
         path: ./
 
+    - name: Restore Built debug adapters
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        pattern: Adapter-*
+        merge-multiple: true
+        path: ./
+
     - name: Create or update the draft release
       env:
         GH_TOKEN: ${{ github.token }}
@@ -165,13 +236,13 @@ jobs:
             exit 1
           fi
 
-          gh release upload "$TAG" *.nupkg --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" *.nupkg powerconch-dap-* --clobber --repo "$GITHUB_REPOSITORY"
         else
           # A version with a label, like v0.1.0-preview1, is a prerelease.
           prerelease=false
           if [[ "$TAG" == *-* ]]; then prerelease=true; fi
 
-          gh release create "$TAG" *.nupkg \
+          gh release create "$TAG" *.nupkg powerconch-dap-* \
             --draft \
             --prerelease="$prerelease" \
             --verify-tag \

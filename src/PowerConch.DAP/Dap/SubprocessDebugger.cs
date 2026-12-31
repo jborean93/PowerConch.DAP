@@ -22,9 +22,6 @@ namespace PowerConch.DAP;
 /// </summary>
 internal static class SubprocessDebugger
 {
-    /// <summary>The launch argument the adapter gives the debuggee with the endpoint subprocesses tell they wait at.</summary>
-    public const string EndpointArgument = "__subprocessEndpoint";
-
     /// <summary>The environment variable a subprocess gets that endpoint from.</summary>
     public const string EndpointVariable = "POWERCONCH_DAP_SUBPROCESS";
 

@@ -1,6 +1,6 @@
 # PowerConch.DAP
 
-Debug PowerShell scripts from any editor that supports the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) (DAP), shipped as a PowerShell module.
+Debug PowerShell scripts from any editor that supports the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) (DAP), shipped as a small native debug adapter and a PowerShell module.
 
 This is a preview and designed to be a POC, see [Not supported yet](#not-supported-yet) for what is missing.
 
@@ -15,16 +15,20 @@ This is a preview and designed to be a POC, see [Not supported yet](#not-support
 ## Installation
 
 PowerShell 7.4 or newer is required.
-Currently the module is not released anywhere so will need to be manually built.
+There are two parts, currently neither is released anywhere so they will need to be manually [built](#building):
+
+- `powerconch-dap`, the debug adapter the editor starts. It is a native binary for each platform that does not need PowerShell or .NET itself. On Linux and macOS run `chmod +x` on it after downloading it
+- `PowerConch.DAP`, the module with the debugger. It is loaded in the PowerShell process being debugged
 
 ## How it works
 
-The editor starts a debug adapter, which can then request the editor to launch a second PowerShell process that is attached to the debug adapter and runs the requested script in:
+The editor starts a debug adapter for each debug session, it exits when the session ends.
+The adapter requests the editor to launch a PowerShell process that connects back to the adapter and runs the requested script:
 
 ```
 +----------+   stdin/stdout   +-------------------------+
-|  Editor  | <--------------> | pwsh                    |
-|          |                  | Start-ConchDebugAdapter |
+|  Editor  | <--------------> | powerconch-dap          |
+|          |                  | the debug adapter       |
 +----------+                  +-------------------------+
      |                                     ^
      | opens a terminal                    | local socket
@@ -35,14 +39,14 @@ The editor starts a debug adapter, which can then request the editor to launch a
 +-------------------------------------------------------+
 ```
 
-With the `internalConsole` option there is no terminal, the adapter starts the second process hidden and the script's output goes to the editor's debug console.
+With the `internalConsole` option there is no terminal, the adapter starts the PowerShell process hidden and the script's output goes to the editor's debug console.
 
 A PowerShell process that is already open can also be debugged, the adapter then connects to it instead of starting one:
 
 ```
 +----------+   stdin/stdout   +-------------------------+
-|  Editor  | <--------------> | pwsh                    |
-|          |                  | Start-ConchDebugAdapter |
+|  Editor  | <--------------> | powerconch-dap          |
+|          |                  | the debug adapter       |
 +----------+                  +-------------------------+
                                            |
                                            | port or Unix socket
@@ -55,13 +59,10 @@ A PowerShell process that is already open can also be debugged, the adapter then
 
 ## Editor setup
 
-There is no published editor extension yet, the editor must be set up to start the debug adapter with this command:
+There is no published editor extension yet, the editor must be set up to start the `powerconch-dap` binary without any arguments and talk to it over stdin and stdout.
+The `PowerConch.DAP` module must be in the `PSModulePath` of the PowerShell that runs the script, or be set with `modulePath`.
 
-```powershell
-pwsh -NoLogo -NoProfile -NonInteractive -Command 'Import-Module PowerConch.DAP; Start-ConchDebugAdapter'
-```
-
-It then sends a `launch` request with the script to run and any of the [launch options](#launch-options):
+The editor then sends a `launch` request with the script to run and any of the [launch options](#launch-options):
 
 ```json
 {
@@ -82,6 +83,8 @@ It then sends a `launch` request with the script to run and any of the [launch o
 | `console` | `integratedTerminal` | Where the script runs, see [Consoles](#consoles). |
 | `dotSource` | `true` | Dot-source the script so its variables and functions are still there once it ends. `false` runs it in its own scope. |
 | `env` | `{}` | Environment variables to set for the script, set a value to `null` to remove the entry if it exists. |
+| `pwshPath` | `pwsh` | The PowerShell to run the script with, a name to find in the `PATH` or a path. A relative path is from `cwd`. |
+| `modulePath` | `PowerConch.DAP` | The PowerConch.DAP module to debug with, a name to find in the `PSModulePath` or a path. A relative path is from `cwd`. |
 | `connectTimeout` | `30` | The seconds to wait for the new PowerShell process to be ready. |
 | `loadProfile` | `true` | Load your PowerShell profile before running the script. |
 | `subProcess` | `true` | Also debug any child PowerShell processes the script starts. |
@@ -157,3 +160,8 @@ Start-ConchDebugSession 5678 -Wait
 pwsh -File ./build.ps1 -Configuration Debug -Task Build
 pwsh -File ./build.ps1 -Task Test
 ```
+
+The debug adapter is compiled with Native AOT, which needs a C toolchain, see its [prerequisites](https://aka.ms/nativeaot-prerequisites).
+It can only be built for the platform the build runs on.
+The module is in `output/PowerConch.DAP` and the debug adapter in `output/adapter`.
+Use `-Task BuildModule` or `-Task BuildAdapter` to build only one of them.

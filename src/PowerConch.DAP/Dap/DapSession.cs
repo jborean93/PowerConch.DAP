@@ -220,7 +220,8 @@ internal sealed partial class DapSession
     }
 
     /// <summary>The initialize response body, the adapter answers with it before this session starts.</summary>
-    public static JsonObject Capabilities() => new()
+    /// <summary>What this module supports, the adapter sends it to the client in a capabilities event.</summary>
+    private static JsonObject Capabilities() => new()
     {
         ["supportsConfigurationDoneRequest"] = true,
         ["supportsEvaluateForHovers"] = true,
@@ -252,11 +253,11 @@ internal sealed partial class DapSession
                 $"The launch console '{other}' is not supported, use internalConsole, integratedTerminal or externalTerminal"),
         };
 
-        bool dotSource = DapAdapter.GetLaunchSwitch(args, "dotSource");
-        bool loadProfile = DapAdapter.GetLaunchSwitch(args, "loadProfile");
+        bool dotSource = args.GetBool("launch", "dotSource", defaultValue: true);
+        bool loadProfile = args.GetBool("launch", "loadProfile", defaultValue: true);
 
         // Set by the adapter unless subprocesses are not debugged.
-        string? subprocessEndpoint = (string?)args[SubprocessDebugger.EndpointArgument];
+        string? subprocessEndpoint = (string?)args[DapContract.SubprocessEndpointArgument];
 
         return new LaunchInfo(script, scriptArgs, cwd, inHostRunspace, dotSource, loadProfile, subprocessEndpoint);
     }

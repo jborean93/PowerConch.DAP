@@ -11,6 +11,7 @@ pwsh -File ./build.ps1 -Configuration Release -Task Test
 
 - Run both, in that order, before calling a change done. `Test` does not build.
 - Use `Release`, IDE rule warnings are only errors there and in CI. `dotnet format <project> --severity warn` fixes most of them.
+- The tests run the native adapter in `output/adapter`, it is not part of the coverage.
 - `Test` instruments the built module for coverage, do not run it while another process has `output/PowerConch.DAP` imported.
 - A binary module cannot be unloaded, use a new `pwsh` after each build. To run one test file:
 
@@ -23,7 +24,8 @@ pwsh -NoProfile -Command {
 
 ## Design rules
 
-- `Dap/DapAdapter.cs` must not use PowerShell APIs, so the adapter can become a standalone binary. Everything that needs PowerShell belongs in the process being debugged, `Dap/DapSession*.cs`.
+- `src/PowerConch.DAP.Adapter` is the debug adapter, a Native AOT binary. It must not reference the module or PowerShell, or use reflection based JSON serialization. Everything that needs PowerShell belongs in the process being debugged, `src/PowerConch.DAP/Dap/DapSession*.cs`.
+- `src/Shared` is compiled into both. They are released separately, so either side can be another version than the other, keep changes to `DapContract.cs` and the messages between them compatible.
 - Every use of a PowerShell internal or a MonoMod detour has a `shortcut:` comment with why and what would replace it.
 - A script that is already running when a client attaches can send `stopped` before the `configurationDone` response, do not assume an order.
 - The module's dependencies are in a private `AssemblyLoadContext` that PowerShell cannot resolve types from. Cmdlet parameters, output and public properties can only use types from .NET, PowerShell or `PowerConch.DAP.dll`.
@@ -43,7 +45,7 @@ pwsh -NoProfile -Command {
 
 `ModuleVersion` and `Prerelease` in `module/PowerConch.DAP.psd1` are the only place the version is set.
 
-1. `pwsh -File ./tools/TagRelease.ps1` pushes the tag, CI then creates a draft release with the nupkg.
+1. `pwsh -File ./tools/TagRelease.ps1` pushes the tag, CI then creates a draft release with the nupkg and the debug adapter binary for each platform.
 2. A person publishes the draft on GitHub, which runs `publish.yml`. The push to the PowerShell Gallery in it is commented out for now.
 
 Until the draft is published a failure is fixed by deleting the draft and tag and tagging again. A published release cannot be changed, fix it with a new version.

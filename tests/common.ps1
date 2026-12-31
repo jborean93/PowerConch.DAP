@@ -71,8 +71,8 @@ Function New-DapClient {
     }
 }
 
-# Starts Start-ConchDebugAdapter in a new pwsh process, the DAP messages go
-# over its stdin and stdout. Stop it with Stop-DapAdapter.
+# Starts the native debug adapter, the DAP messages go over its stdin and
+# stdout. Stop it with Stop-DapAdapter.
 Function Start-DapAdapter {
     [CmdletBinding()]
     param (
@@ -81,11 +81,8 @@ Function Start-DapAdapter {
         $Location = $TestDrive
     )
 
-    $modulePath = [Path]::Combine((Get-Module -Name PowerConch.DAP).ModuleBase, 'PowerConch.DAP.psd1')
-    $psi = [System.Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
-    foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "Import-Module -Name '$modulePath'; Start-ConchDebugAdapter")) {
-        $psi.ArgumentList.Add($arg)
-    }
+    $adapterPath = [Path]::Combine($PSScriptRoot, '..', 'output', 'adapter', $IsWindows ? 'powerconch-dap.exe' : 'powerconch-dap')
+    $psi = [System.Diagnostics.ProcessStartInfo]::new([Path]::GetFullPath($adapterPath))
     $psi.WorkingDirectory = $Location
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -283,9 +280,18 @@ Function Send-DapRequest {
     if ($Arguments) {
         $msg.arguments = $Arguments
     }
-    if ($Command -eq 'launch' -and $Arguments -and -not $Arguments.Contains('loadProfile')) {
-        # The profile of whoever runs the tests must not affect them, $null uses the adapter's default.
-        $msg.arguments = @{ loadProfile = $false } + $Arguments
+    if ($Command -eq 'launch' -and $Arguments) {
+        # The profile of whoever runs the tests must not affect them and the
+        # pwsh and module tested are the ones of this process. A test can set
+        # its own, $null uses the adapter's default.
+        $msg.arguments = @{
+            loadProfile = $false
+            pwshPath = [Environment]::ProcessPath
+            modulePath = [Path]::Combine((Get-Module -Name PowerConch.DAP).ModuleBase, 'PowerConch.DAP.psd1')
+        }
+        foreach ($key in $Arguments.Keys) {
+            $msg.arguments[$key] = $Arguments[$key]
+        }
     }
 
     Write-DapMessage -Session $Session -Message $msg

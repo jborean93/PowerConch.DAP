@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+  The debug adapter an editor starts, a native binary that is released
+  separately from the module. It must not reference PowerShell or the module,
+  only the source in ../Shared is common to both.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>powerconch-dap</AssemblyName>
+    <RootNamespace>PowerConch.DAP</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <!-- Does not need ICU to be installed. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Shown by the version option, it is the version of the release and not of a commit. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/*.cs" LinkBase="Shared" />
+  </ItemGroup>
+</Project>

@@ -141,5 +141,4 @@ The editor can run any script as the current user, only connect to one that is t
 ## RELATED LINKS
 
 - [Start-ConchDebugSession](./Start-ConchDebugSession.md)
-- [Start-ConchDebugAdapter](./Start-ConchDebugAdapter.md)
 - [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)

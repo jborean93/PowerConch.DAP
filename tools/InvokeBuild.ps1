@@ -1,7 +1,7 @@
 using namespace System.Collections
 using namespace System.IO
 
-#Requires -Version 7.2
+#Requires -Version 7.4
 
 [CmdletBinding()]
 param(
@@ -49,7 +49,37 @@ task BuildManaged {
     }
 }
 
-task BuildModule {
+task BuildAdapter {
+    Write-Host "Compiling the debug adapter for $($Manifest.AdapterRid)" -ForegroundColor Cyan
+    if (Test-Path -LiteralPath $Manifest.AdapterPath) {
+        Remove-Item -LiteralPath $Manifest.AdapterPath -Recurse -Force
+    }
+
+    $arguments = @(
+        'publish'
+        '--configuration', $Manifest.Configuration
+        '--runtime', $Manifest.AdapterRid
+        '--output', $Manifest.AdapterPath
+        '--verbosity', 'quiet'
+        '-nologo'
+        "-p:Version=$($Manifest.ReleaseVersion)"
+    )
+    dotnet @arguments $Manifest.AdapterProjectPath
+    if ($LASTEXITCODE) {
+        throw "Failed to compile the debug adapter, see https://aka.ms/nativeaot-prerequisites for what it needs"
+    }
+
+    # The file a release has, the name says which platform it is for.
+    $extension = $IsWindows ? '.exe' : ''
+    $releaseName = "powerconch-dap-$($Manifest.ReleaseVersion)-$($Manifest.AdapterRid)$extension"
+    $copyParams = @{
+        LiteralPath = [Path]::Combine($Manifest.AdapterPath, "powerconch-dap$extension")
+        Destination = [Path]::Combine($Manifest.OutputPath, $releaseName)
+    }
+    Copy-Item @copyParams
+}
+
+task CopyModule {
     $copyParams = @{
         Path = [Path]::Combine($Manifest.PowerShellPath, '*')
         Destination = $Manifest.ReleasePath
@@ -307,6 +337,8 @@ task CoverageReport {
 
 #endregion Test
 
-task Build -Jobs Clean, BuildManaged, BuildModule, BuildDocs, Package
+task BuildModule -Jobs Clean, BuildManaged, CopyModule, BuildDocs, Package
+
+task Build -Jobs BuildModule, BuildAdapter
 
 task Test -Jobs TestSetup, UnitTests, PesterTests, CoverageReport

@@ -21,16 +21,15 @@ namespace PowerConch.DAP;
 /// the debuggee and every message after that is relayed between the two.
 /// </summary>
 /// <remarks>
-/// This uses no PowerShell API so it can become a standalone binary, the
-/// cmdlet only gives it the pwsh and module the debuggee runs with.
+/// The pwsh and module of the debuggee are part of the launch request, by
+/// default whichever the PATH and PSModulePath find.
 /// </remarks>
 internal sealed class DapAdapter
 {
     private const double DefaultConnectTimeoutSeconds = 30;
+    private const UnixFileMode ExecuteModes = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
     private readonly DapStream _client;
-    private readonly string _pwshPath;
-    private readonly string _modulePath;
     private readonly CancellationTokenSource _cancel = new();
     private readonly object _stateLock = new();
 
@@ -53,12 +52,7 @@ internal sealed class DapAdapter
     // The launch's injectScriptBlockSource, given to the child sessions so they run blocks like the launched script does.
     private JsonNode? _injectScriptBlockSource;
 
-    public DapAdapter(Stream input, Stream output, string pwshPath, string modulePath)
-    {
-        _client = new DapStream(input, output);
-        _pwshPath = pwshPath;
-        _modulePath = modulePath;
-    }
+    public DapAdapter(Stream input, Stream output) => _client = new DapStream(input, output);
 
     /// <summary>Serves the client until it disconnects or closes its input.</summary>
     public void Run()
@@ -132,7 +126,9 @@ internal sealed class DapAdapter
             {
                 case "initialize":
                     _initializeRequest = request;
-                    Respond(request, DapSession.Capabilities());
+                    // There is no debuggee to ask yet, its capabilities follow in an event. This one is always needed
+                    // as the debuggee waits for configurationDone, a client can ignore the event.
+                    Respond(request, new JsonObject { ["supportsConfigurationDoneRequest"] = true });
                     break;
 
                 case "launch":
@@ -222,10 +218,12 @@ internal sealed class DapAdapter
         }
 
         double timeoutSeconds = GetConnectTimeout(args, "launch");
-        bool subprocesses = GetLaunchSwitch(args, "subProcess");
-        bool loadProfile = GetLaunchSwitch(args, "loadProfile");
+        bool subprocesses = args.GetBool("launch", "subProcess", defaultValue: true);
+        bool loadProfile = args.GetBool("launch", "loadProfile", defaultValue: true);
         string? cwd = (string?)args["cwd"];
         JsonObject? env = args["env"] as JsonObject;
+        string pwshPath = GetNameOrPath(args, "pwshPath", "pwsh", cwd);
+        string modulePath = GetNameOrPath(args, "modulePath", "PowerConch.DAP", cwd);
         _injectScriptBlockSource = args["injectScriptBlockSource"]?.DeepClone();
 
         _socketDir = DapSocket.CreatePrivateDirectory();
@@ -238,7 +236,7 @@ internal sealed class DapAdapter
         {
             string subprocessPath = Path.Combine(_socketDir, "sub.sock");
             _subprocessListener = DapSocket.Listen(new UnixDomainSocketEndPoint(subprocessPath));
-            args[SubprocessDebugger.EndpointArgument] = DapSocket.UnixPrefix + subprocessPath;
+            args[DapContract.SubprocessEndpointArgument] = DapSocket.UnixPrefix + subprocessPath;
             Socket subprocessListener = _subprocessListener;
             Task.Run(() => AcceptSubprocesses(subprocessListener));
         }
@@ -249,7 +247,7 @@ internal sealed class DapAdapter
         string launchScript = Path.Combine(_socketDir, "launch.ps1");
         File.WriteAllText(launchScript, $"""
             # Started by PowerConch.DAP to run the script being debugged, it connects back to the debug adapter.
-            Import-Module -Name {Quote(_modulePath)}
+            Import-Module -Name {Quote(modulePath)} -ErrorAction Stop
             Connect-ConchDebugSession -UnixSocketPath {Quote(socketPath)}
 
             """);
@@ -263,7 +261,7 @@ internal sealed class DapAdapter
                 ["kind"] = terminalKind,
                 ["title"] = "PowerConch",
                 // The terminal stays at a prompt once the session ends so the dot-sourced state can be inspected.
-                ["args"] = new JsonArray([.. PwshArgs("-NoExit", loadProfile, launchScript).Prepend(_pwshPath).Select(a => JsonValue.Create(a))]),
+                ["args"] = new JsonArray([.. PwshArgs("-NoExit", loadProfile, launchScript).Prepend(pwshPath).Select(a => JsonValue.Create(a))]),
             };
             if (cwd is not null)
             {
@@ -282,15 +280,15 @@ internal sealed class DapAdapter
         }
         else
         {
-            _process = StartProcess(launchScript, cwd, env);
+            _process = StartProcess(pwshPath, launchScript, cwd, env);
         }
 
         Task.Run(() => CompleteLaunch(request, listener, terminalKind is not null, timeoutSeconds));
     }
 
-    private Process StartProcess(string launchScript, string? cwd, JsonObject? env)
+    private Process StartProcess(string pwshPath, string launchScript, string? cwd, JsonObject? env)
     {
-        ProcessStartInfo psi = new(_pwshPath)
+        ProcessStartInfo psi = new()
         {
             // Its stdin would otherwise be this process' stdin, the DAP stream from the client.
             RedirectStandardInput = true,
@@ -319,12 +317,21 @@ internal sealed class DapAdapter
                 psi.Environment[key] = value.ToString();
             }
         }
+        psi.FileName = FindExecutable(pwshPath, psi.Environment.TryGetValue("PATH", out string? path) ? path : null);
 
         Process process = new() { StartInfo = psi, EnableRaisingEvents = true };
         // Anything written straight to the process' console, the script's output is sent by the debuggee.
         process.OutputDataReceived += (_, e) => ForwardProcessOutput("stdout", e.Data);
         process.ErrorDataReceived += (_, e) => ForwardProcessOutput("stderr", e.Data);
-        process.Start();
+        try
+        {
+            process.Start();
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            process.Dispose();
+            throw new InvalidOperationException($"Failed to start '{psi.FileName}': {e.Message}", e);
+        }
         process.StandardInput.Close();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -544,13 +551,51 @@ internal sealed class DapAdapter
         }
     }
 
-    /// <summary>A launch argument that is on unless set to false.</summary>
-    internal static bool GetLaunchSwitch(JsonObject args, string name) => args[name] switch
+    /// <summary>
+    /// A launch argument that is a name to search for or a path. A relative
+    /// path is from the cwd of the launch, like the script.
+    /// </summary>
+    private static string GetNameOrPath(JsonObject args, string name, string defaultName, string? cwd)
     {
-        null => true,
-        JsonValue v when v.TryGetValue(out bool b) => b,
-        _ => throw new ArgumentException($"The launch {name} must be true or false"),
-    };
+        string? value = args[name] switch
+        {
+            null => null,
+            JsonValue v when v.TryGetValue(out string? s) => s,
+            _ => throw new ArgumentException($"The launch {name} must be a string"),
+        };
+        if (string.IsNullOrEmpty(value))
+        {
+            return defaultName;
+        }
+        return IsPath(value) ? Path.GetFullPath(value, Path.GetFullPath(cwd ?? ".")) : value;
+    }
+
+    private static bool IsPath(string value) =>
+        value.Contains(Path.DirectorySeparatorChar) || value.Contains(Path.AltDirectorySeparatorChar);
+
+    /// <summary>
+    /// Finds the executable like the terminal of a runInTerminal request does,
+    /// in the PATH of the launch. Process.Start would use the PATH of the
+    /// adapter and look in its current directory first.
+    /// </summary>
+    private static string FindExecutable(string name, string? searchPath)
+    {
+        if (IsPath(name))
+        {
+            return name;
+        }
+        string fileName = OperatingSystem.IsWindows() && !Path.HasExtension(name) ? name + ".exe" : name;
+        foreach (string dir in (searchPath ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string candidate = Path.Combine(dir, fileName);
+            if (File.Exists(candidate) && (OperatingSystem.IsWindows() || (File.GetUnixFileMode(candidate) & ExecuteModes) != 0))
+            {
+                return candidate;
+            }
+        }
+        throw new InvalidOperationException(
+            $"Failed to find '{name}' in the PATH, install PowerShell or set the launch option 'pwshPath'");
+    }
 
     private static double GetConnectTimeout(JsonObject args, string command) => args["connectTimeout"] switch
     {
@@ -654,7 +699,16 @@ internal sealed class DapAdapter
                 if (type == "response" && (string?)message["command"] == "initialize"
                     && message["request_seq"]?.GetValue<int>() == initializeSeq)
                 {
-                    // The client already has the adapter's response.
+                    // The client already has the adapter's response, what the module supports is only known now.
+                    if (message["body"] is JsonObject capabilities)
+                    {
+                        SendToClient(new JsonObject
+                        {
+                            ["type"] = "event",
+                            ["event"] = "capabilities",
+                            ["body"] = new JsonObject { ["capabilities"] = capabilities.DeepClone() },
+                        });
+                    }
                     continue;
                 }
                 if (type == "request")

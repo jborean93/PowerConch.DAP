@@ -180,5 +180,4 @@ There is no authentication, anyone who can connect can run any code as the curre
 ## RELATED LINKS
 
 - [Connect-ConchDebugSession](./Connect-ConchDebugSession.md)
-- [Start-ConchDebugAdapter](./Start-ConchDebugAdapter.md)
 - [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)

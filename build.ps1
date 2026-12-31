@@ -1,7 +1,7 @@
 using namespace System.IO
 using namespace System.Runtime.InteropServices
 
-#Requires -Version 7.2
+#Requires -Version 7.4
 
 [CmdletBinding()]
 param(
@@ -11,7 +11,7 @@ param(
     $Configuration = 'Debug',
 
     [Parameter()]
-    [ValidateSet('Build', 'Test')]
+    [ValidateSet('Build', 'BuildModule', 'BuildAdapter', 'Test')]
     [string]
     $Task = 'Build',
 
@@ -25,7 +25,11 @@ param(
 
     [Parameter()]
     [string]
-    $ModuleNupkg
+    $ModuleNupkg,
+
+    [Parameter()]
+    [string]
+    $AdapterBinary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +44,11 @@ if ($ModuleNupkg) {
     Remove-Item -LiteralPath $Manifest.ReleasePath -Recurse -Force
     Write-Host "Expanding module nupkg to '$($Manifest.ReleasePath)'" -ForegroundColor Cyan
     Expand-Nupkg -Path $ModuleNupkg -DestinationPath $Manifest.ReleasePath
+}
+
+if ($AdapterBinary) {
+    Write-Host "Copying debug adapter to '$($Manifest.AdapterPath)'" -ForegroundColor Cyan
+    Copy-AdapterBinary -Path $AdapterBinary -DestinationPath $Manifest.AdapterPath
 }
 
 Write-Host "Installing PowerShell dependencies" -ForegroundColor Cyan

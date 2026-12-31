@@ -7,7 +7,7 @@ using namespace System.Net
 using namespace System.Net.Http
 using namespace System.Runtime.InteropServices
 
-#Requires -Version 7.2
+#Requires -Version 7.4
 
 # Progress records are just a menace, especially in newer PowerShell versions
 # so we just disable it.
@@ -20,11 +20,15 @@ class Manifest {
     [string]$Configuration
 
     [string]$RepositoryPath
+    [string]$AdapterPath
+    [string]$AdapterProjectPath
+    [string]$AdapterRid
     [string]$DocsPath
     [string]$DotnetPath
     [string]$OutputPath
     [string]$PowerShellPath
     [string]$ReleasePath
+    [string]$ReleaseVersion
     [string]$TestPath
     [string]$TestResultsPath
     [string]$TestSettingsPath
@@ -63,6 +67,13 @@ class Manifest {
         $this.OutputPath = [Path]::Combine($this.RepositoryPath, "output")
         $this.PowerShellPath = [Path]::Combine($this.RepositoryPath, "module")
         $this.ReleasePath = [Path]::Combine($this.OutputPath, $this.Module.Name, $this.Module.Version)
+        $prerelease = $this.Module.PrivateData.PSData.Prerelease
+        $this.ReleaseVersion = "$($this.Module.Version)$($prerelease ? "-$prerelease" : '')"
+
+        # Native AOT cannot compile for another OS, the adapter is built for this machine.
+        $this.AdapterRid = [RuntimeInformation]::RuntimeIdentifier
+        $this.AdapterProjectPath = [Path]::Combine($this.RepositoryPath, "src", "$($this.DotnetProject).Adapter")
+        $this.AdapterPath = [Path]::Combine($this.OutputPath, "adapter")
         $this.TestPath = [Path]::Combine($this.RepositoryPath, "tests")
         $this.TestResultsPath = [Path]::Combine($this.OutputPath, "TestResults")
         $this.TestSettingsPath = [Path]::Combine($this.TestResultsPath, "settings.json")
@@ -373,6 +384,34 @@ function Expand-Nupkg {
     '`[Content_Types`].xml', '*.nuspec', '_rels', 'package' | ForEach-Object -Process {
         $uneededPath = [Path]::Combine($DestinationPath, $_)
         Remove-Item -Path $uneededPath -Recurse -Force
+    }
+}
+
+function Copy-AdapterBinary {
+    param (
+        [Parameter(Mandatory)]
+        [string]
+        $Path,
+
+        [Parameter(Mandatory)]
+        [string]
+        $DestinationPath
+    )
+
+    $Path = (Resolve-Path -Path $Path).Path
+    if (Test-Path -LiteralPath $DestinationPath) {
+        Remove-Item -LiteralPath $DestinationPath -Recurse -Force
+    }
+    New-Item -Path $DestinationPath -ItemType Directory | Out-Null
+
+    $binary = [Path]::Combine($DestinationPath, $IsWindows ? 'powerconch-dap.exe' : 'powerconch-dap')
+    Copy-Item -LiteralPath $Path -Destination $binary
+    if (-not $IsWindows) {
+        # A GitHub artifact does not keep the executable bit.
+        chmod +x $binary
+        if ($LASTEXITCODE) {
+            throw "Failed to set '$binary' as executable"
+        }
     }
 }
 

@@ -3,7 +3,7 @@ using namespace System.IO
 
 BeforeAll { . ([Path]::Combine($PSScriptRoot, 'common.ps1')) }
 
-Describe "Start-ConchDebugAdapter" {
+Describe "Debug adapter" {
     BeforeAll {
         # Writes a profile and returns the XDG_CONFIG_HOME that has a pwsh use it.
         Function New-TestProfile {
@@ -270,6 +270,111 @@ Function Get-FromProfile { 'function' }
         $response.message | Should-BeLikeString "*did not connect to the debug adapter within 1 seconds*"
     }
 
+    It "Uses the pwsh and module the terminal finds by default" {
+        $null = Invoke-DapRequest -Session $session -Command initialize -Arguments @{ supportsRunInTerminalRequest = $true }
+        $null = Send-DapRequest -Session $session -Command launch -Arguments @{
+            script = 'test.ps1'
+            pwshPath = $null
+            modulePath = $null
+        }
+        $runInTerminal = Read-DapMessage -Session $session
+
+        $runInTerminal.arguments.args[0] | Should-Be pwsh
+        Get-Content -LiteralPath $runInTerminal.arguments.args[-1] -Raw |
+            Should-BeLikeString "*Import-Module -Name 'PowerConch.DAP' *"
+        Send-DapResponse -Session $session -Request $runInTerminal -ErrorMessage 'not started'
+    }
+
+    It "Resolves a relative pwshPath and modulePath from the cwd" {
+        $null = Invoke-DapRequest -Session $session -Command initialize -Arguments @{ supportsRunInTerminalRequest = $true }
+        $null = Send-DapRequest -Session $session -Command launch -Arguments @{
+            script = 'test.ps1'
+            cwd = [Path]::Combine($TestDrive, 'sub')
+            pwshPath = '../bin/pwsh'
+            modulePath = "./it's"
+        }
+        $runInTerminal = Read-DapMessage -Session $session
+
+        $runInTerminal.arguments.args[0] | Should-Be ([Path]::Combine($TestDrive, 'bin', 'pwsh'))
+        $module = [Path]::Combine($TestDrive, 'sub', "it''s")
+        (Get-Content -LiteralPath $runInTerminal.arguments.args[-1] -Raw).Contains("Import-Module -Name '$module' ") | Should-BeTrue
+        Send-DapResponse -Session $session -Request $runInTerminal -ErrorMessage 'not started'
+    }
+
+    It "Finds pwsh and the module in the PATH and PSModulePath of the launch with the internalConsole" {
+        $script = [Path]::Combine($TestDrive, 'path.ps1')
+        Set-Content -LiteralPath $script -Value '[Environment]::ProcessPath'
+        # <output>/PowerConch.DAP/<version>
+        $moduleRoot = Split-Path -Path (Split-Path -Path (Get-Module -Name PowerConch.DAP).ModuleBase)
+
+        $messages = Invoke-DapLaunch -Session $session -Arguments @{
+            script = $script
+            console = 'internalConsole'
+            pwshPath = $null
+            modulePath = $null
+            env = @{
+                PATH = (Split-Path -Path ([Environment]::ProcessPath)) + [Path]::PathSeparator + $env:PATH
+                PSModulePath = $moduleRoot
+            }
+        }
+
+        $messages | Get-DapOutput | Should-Be "$([Environment]::ProcessPath)`n"
+    }
+
+    It "Fails an internalConsole launch when pwsh is not <Case>" -ForEach @(
+        @{ Case = 'in the PATH'; PwshPath = 'pwsh-missing'; Message = "Failed to find 'pwsh-missing' in the PATH*'pwshPath'" }
+        @{ Case = 'at the path'; PwshPath = './pwsh-missing'; Message = "Failed to start '*pwsh-missing'*" }
+    ) {
+        $null = Invoke-DapRequest -Session $session -Command initialize
+
+        $response = Invoke-DapRequest -Session $session -Command launch -Arguments @{
+            script = 'test.ps1'
+            console = 'internalConsole'
+            pwshPath = $PwshPath
+        }
+
+        $response.success | Should-BeFalse
+        $response.message | Should-BeLikeString $Message
+    }
+
+    It "Fails the launch when the module is not found" {
+        $null = Invoke-DapRequest -Session $session -Command initialize
+        $seq = Send-DapRequest -Session $session -Command launch -Arguments @{
+            script = 'test.ps1'
+            console = 'internalConsole'
+            modulePath = 'PowerConch.Missing'
+        }
+        $messages = @(Read-DapMessageUntil -Session $session -RequestSeq $seq)
+
+        $messages[-1].success | Should-BeFalse
+        $messages[-1].message | Should-BeLikeString 'PowerConch exited with 1 before it connected*'
+    }
+
+    It "Sends the capabilities of the debuggee before initialized" {
+        $script = [Path]::Combine($TestDrive, 'capabilities.ps1')
+        Set-Content -LiteralPath $script -Value ''
+        $initialize = Invoke-DapRequest -Session $session -Command initialize
+        $null = Send-DapRequest -Session $session -Command launch -Arguments @{ script = $script; console = 'internalConsole' }
+
+        $messages = @(Read-DapMessageUntil -Session $session -Event initialized)
+
+        $messages[-2].event | Should-Be capabilities
+        # The adapter only knows what it needs itself, the rest is up to the module.
+        $initialize.body | ConvertTo-Json -Compress | Should-Be '{"supportsConfigurationDoneRequest":true}'
+        $messages[-2].body.capabilities.supportsConfigurationDoneRequest | Should-BeTrue
+        $messages[-2].body.capabilities.supportsEvaluateForHovers | Should-BeTrue
+        $null = Send-DapRequest -Session $session -Command configurationDone
+        $null = Read-DapMessageUntil -Session $session -Event terminated
+    }
+
+    It "Outputs its version" {
+        $manifest = Import-PowerShellDataFile -LiteralPath ([Path]::Combine((Get-Module -Name PowerConch.DAP).ModuleBase, 'PowerConch.DAP.psd1'))
+        $prerelease = $manifest.PrivateData.PSData.Prerelease
+
+        & $session.Process.StartInfo.FileName --version |
+            Should-Be "$($manifest.ModuleVersion)$($prerelease ? "-$prerelease" : '')"
+    }
+
     It "Relays the debuggee's launch error" {
         $null = Invoke-DapRequest -Session $session -Command initialize
 
@@ -297,6 +402,8 @@ Function Get-FromProfile { 'function' }
         @{ Name = 'console'; Arguments = @{ console = 'other' }; Message = "*'other' is not supported*" }
         @{ Name = 'connectTimeout'; Arguments = @{ connectTimeout = 0 }; Message = '*connectTimeout must be*' }
         @{ Name = 'loadProfile'; Arguments = @{ loadProfile = 'yes' }; Message = 'The launch loadProfile must be true or false' }
+        @{ Name = 'pwshPath'; Arguments = @{ pwshPath = 1 }; Message = 'The launch pwshPath must be a string' }
+        @{ Name = 'modulePath'; Arguments = @{ modulePath = @('a') }; Message = 'The launch modulePath must be a string' }
     ) {
         $null = Invoke-DapRequest -Session $session -Command initialize
 

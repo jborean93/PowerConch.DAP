@@ -4,6 +4,11 @@
     <TargetFrameworks>net8.0</TargetFrameworks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Also compiled into the debug adapter, a separate native binary. -->
+    <Compile Include="../Shared/*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
   <!--
   PowerShell provides System.Management.Automation at runtime, only the
   reference assembly is needed to compile and none of the package or its

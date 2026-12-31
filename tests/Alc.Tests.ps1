@@ -45,7 +45,7 @@ Describe "Module loading" {
 `$ErrorActionPreference = 'Stop'
 Import-Module '$copy'
 `$output = (Get-Command Start-ConchDebugSession).Name
-`$sma = [PowerConch.DAP.Commands.StartConchDebugAdapter].BaseType.Assembly
+`$sma = [PowerConch.DAP.Commands.StartConchDebugSession].BaseType.BaseType.Assembly
 [PSCustomObject]@{
     Output = `$output
     SmaIsPwsh = [object]::ReferenceEquals(`$sma, [System.Management.Automation.PSObject].Assembly)
