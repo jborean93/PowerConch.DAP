@@ -300,7 +300,9 @@ Start-Sleep -Seconds 300
         $actual = $result.processes | Where-Object processId -EQ $target.Process.Id
         $expected = Get-Process -Id $target.Process.Id
         $actual.name | Should-Be $expected.ProcessName
-        $actual.commandLine | Should-Be $expected.CommandLine
+        # Get-Process has no command line on macOS.
+        $commandLine = $IsMacOS ? (ps -ww -o args= -p $target.Process.Id) : $expected.CommandLine
+        $actual.commandLine | Should-Be $commandLine
         $actual.isJob | Should-BeFalse
         # This process started it.
         $actual.parents[0] | Should-Be $PID
