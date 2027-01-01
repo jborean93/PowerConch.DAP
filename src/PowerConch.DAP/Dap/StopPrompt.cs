@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
@@ -68,6 +69,10 @@ internal static class StopPrompt
     /// </summary>
     public static string ReadLine(Runspace runspace, EngineIntrinsics engine, CancellationToken cancellationToken)
         => s_readLine!(runspace, engine, cancellationToken, null);
+
+    /// <summary>Whether PSReadLine is reading a line further up the stack of this thread, it cannot read another one then.</summary>
+    public static bool IsReading() => new StackTrace().GetFrames()
+        .Any(f => f.GetMethod()?.DeclaringType?.FullName == "Microsoft.PowerShell.PSConsoleReadLine");
 
     /// <summary>The prompt function's output without the [DBG]: the debugger adds to the default prompt while stopped.</summary>
     public static string GetPrompt()

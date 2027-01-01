@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -18,7 +19,9 @@ namespace PowerConch.DAP;
 /// debuggee, with the client's runInTerminal request for the terminals or as
 /// a hidden process for the internalConsole, which connects back to it over a
 /// Unix domain socket. The initialize and launch requests are then replayed to
-/// the debuggee and every message after that is relayed between the two.
+/// the debuggee and every message after that is relayed between the two. An
+/// attach connects to a pwsh that listens already, or for a process id first
+/// has a hidden pwsh make that process listen.
 /// </summary>
 /// <remarks>
 /// The pwsh and module of the debuggee are part of the launch request, by
@@ -27,6 +30,9 @@ namespace PowerConch.DAP;
 internal sealed class DapAdapter
 {
     private const double DefaultConnectTimeoutSeconds = 30;
+    // Written by the pwsh that makes a process listen, see StartEnableProcess.
+    private const string EndpointFile = "endpoint.txt";
+    private const string ErrorFile = "error.txt";
     private const UnixFileMode ExecuteModes = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
     private readonly DapStream _client;
@@ -222,23 +228,17 @@ internal sealed class DapAdapter
         bool loadProfile = args.GetBool("launch", "loadProfile", defaultValue: true);
         string? cwd = (string?)args["cwd"];
         JsonObject? env = args["env"] as JsonObject;
-        string pwshPath = GetNameOrPath(args, "pwshPath", "pwsh", cwd);
-        string modulePath = GetNameOrPath(args, "modulePath", "PowerConch.DAP", cwd);
+        string pwshPath = GetNameOrPath(args, "launch", "pwshPath", "pwsh", cwd);
+        string modulePath = GetNameOrPath(args, "launch", "modulePath", "PowerConch.DAP", cwd);
         _injectScriptBlockSource = args["injectScriptBlockSource"]?.DeepClone();
 
         _socketDir = DapSocket.CreatePrivateDirectory();
         string socketPath = Path.Combine(_socketDir, "dap.sock");
         Socket listener = DapSocket.Listen(new UnixDomainSocketEndPoint(socketPath));
 
-        // The pwsh processes the script starts tell this socket they wait for a debugger, the client is asked to start
-        // a child session that attaches to each.
-        if (subprocesses && _initializeRequest?["arguments"]?["supportsStartDebuggingRequest"]?.GetValue<bool>() == true)
+        if (subprocesses)
         {
-            string subprocessPath = Path.Combine(_socketDir, "sub.sock");
-            _subprocessListener = DapSocket.Listen(new UnixDomainSocketEndPoint(subprocessPath));
-            args[DapContract.SubprocessEndpointArgument] = DapSocket.UnixPrefix + subprocessPath;
-            Socket subprocessListener = _subprocessListener;
-            Task.Run(() => AcceptSubprocesses(subprocessListener));
+            ListenForSubprocesses(args, _socketDir);
         }
 
         // A script rather than -Command so the terminal shows a short command and only the client escapes it,
@@ -284,6 +284,24 @@ internal sealed class DapAdapter
         }
 
         Task.Run(() => CompleteLaunch(request, listener, terminalKind is not null, timeoutSeconds));
+    }
+
+    /// <summary>
+    /// The pwsh processes the debuggee starts tell this socket they wait for
+    /// a debugger, the client is asked to start a child session that attaches
+    /// to each. The debuggee gets the socket in the launch or attach request.
+    /// </summary>
+    private void ListenForSubprocesses(JsonObject args, string dir)
+    {
+        if (_initializeRequest?["arguments"]?["supportsStartDebuggingRequest"]?.GetValue<bool>() != true)
+        {
+            return;
+        }
+        string path = Path.Combine(dir, "sub.sock");
+        Socket listener = DapSocket.Listen(new UnixDomainSocketEndPoint(path));
+        _subprocessListener = listener;
+        args[DapContract.SubprocessEndpointArgument] = DapSocket.UnixPrefix + path;
+        Task.Run(() => AcceptSubprocesses(listener));
     }
 
     private Process StartProcess(string pwshPath, string launchScript, string? cwd, JsonObject? env)
@@ -449,12 +467,37 @@ internal sealed class DapAdapter
         }
     }
 
-    /// <summary>Attaches to the PowerShell process listening on the endpoint, like a subprocess of a debugged script.</summary>
+    /// <summary>
+    /// Attaches to the PowerShell process listening on the endpoint, like a
+    /// subprocess of a debugged script, or the one with the process id.
+    /// </summary>
     private void StartAttach(JsonObject request)
     {
-        JsonObject args = request["arguments"] as JsonObject ?? [];
-        EndPoint target = GetAttachEndPoint(args);
+        if (request["arguments"] is not JsonObject args)
+        {
+            request["arguments"] = args = [];
+        }
+        int? attachProcessId = GetAttachProcessId(args) is int requested ? FindHostProcess(requested) : null;
+        EndPoint? target = attachProcessId is null ? GetAttachEndPoint(args) : null;
         double timeoutSeconds = GetConnectTimeout(args, "attach");
+        // A subprocess already has the socket of the session that started it in its environment, the processes it starts
+        // use that too. One on another computer cannot connect to a socket here.
+        bool subprocesses = args.GetBool("attach", "subProcess", defaultValue: true)
+            && args["endpoint"] is null
+            && (target is not IPEndPoint ip || IPAddress.IsLoopback(ip.Address));
+        _injectScriptBlockSource = args["injectScriptBlockSource"]?.DeepClone();
+        if (subprocesses || attachProcessId is not null)
+        {
+            _socketDir = DapSocket.CreatePrivateDirectory();
+        }
+        if (subprocesses)
+        {
+            ListenForSubprocesses(args, _socketDir!);
+        }
+        if (attachProcessId is int id)
+        {
+            _process = StartEnableProcess(args, id, _socketDir!);
+        }
 
         _launching = true;
         Task.Run(() =>
@@ -467,10 +510,16 @@ internal sealed class DapAdapter
                     connect.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
                     try
                     {
+                        target ??= GetEnabledEndPoint(_process!, _socketDir!, connect.Token);
                         socket = DapSocket.Connect(target, connect.Token);
                     }
                     catch (OperationCanceledException) when (!_cancel.IsCancellationRequested)
                     {
+                        if (target is null)
+                        {
+                            throw new InvalidOperationException(
+                                $"PowerShell process {attachProcessId} did not start listening for the debugger within {timeoutSeconds} seconds");
+                        }
                         throw new InvalidOperationException(
                             $"Failed to connect to the PowerShell process at '{target}' within {timeoutSeconds} seconds");
                     }
@@ -481,7 +530,8 @@ internal sealed class DapAdapter
             {
                 // A short lived subprocess can end before its session attaches, that ends the session rather than
                 // being an error for the client to show.
-                if (args["processId"]?.GetValue<int>() is int processId && HasExited(processId))
+                if (attachProcessId is null && args["endpoint"] is not null
+                    && args["processId"]?.GetValue<int>() is int processId && HasExited(processId))
                 {
                     Respond(request);
                     SendToClient(new JsonObject
@@ -506,6 +556,81 @@ internal sealed class DapAdapter
         });
     }
 
+    /// <summary>The process to make listen first, null when the request has where it already listens.</summary>
+    private static int? GetAttachProcessId(JsonObject args)
+    {
+        // A subprocess has both, it listens already.
+        if (args["endpoint"] is not null || args["processId"] is not JsonNode node)
+        {
+            return null;
+        }
+        if (args["port"] is not null || args["unixSocketPath"] is not null)
+        {
+            throw new ArgumentException("The attach request can only have one of 'processId', 'port' and 'unixSocketPath'");
+        }
+        // The variables of a client's configuration, like a process picker, are always strings.
+        if (!int.TryParse(node.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id == 0)
+        {
+            throw new ArgumentException($"The attach processId '{node}' is not the id of a process");
+        }
+        return id;
+    }
+
+    /// <summary>
+    /// The PowerShell process to attach to for the process id, itself or the
+    /// one run in it when it is something else like the bash of a terminal.
+    /// </summary>
+    private static int FindHostProcess(int processId)
+    {
+        List<HostProcess> within = HostProcesses.GetWithin(processId);
+        // Without any the attach fails with what is wrong with the process.
+        if (within.Count == 0 || within.Any(p => p.Id == processId))
+        {
+            return processId;
+        }
+        return HostProcesses.Select(within)?.Id ?? throw new ArgumentException(
+            $"Process {processId} has more than one PowerShell process, use the processId of one of them: " +
+            string.Join(", ", within.Select(p => $"{p.Id} '{p.CommandLine}'")));
+    }
+
+    /// <summary>Starts a hidden pwsh that makes the process listen, only PowerShell can connect to another one.</summary>
+    private Process StartEnableProcess(JsonObject args, int processId, string dir)
+    {
+        string pwshPath = GetNameOrPath(args, "attach", "pwshPath", "pwsh", cwd: null);
+        string modulePath = GetNameOrPath(args, "attach", "modulePath", "PowerConch.DAP", cwd: null);
+        string script = Path.Combine(dir, "attach.ps1");
+        // The result is in a file, anything can write to stdout.
+        File.WriteAllText(script, $$"""
+            # Started by PowerConch.DAP to attach to another PowerShell process.
+            $ErrorActionPreference = 'Stop'
+            try {
+                Import-Module -Name {{Quote(modulePath)}}
+                $process = Enable-ConchDebugProcess -Id {{processId}} -UnixSocketPath {{Quote(Path.Combine(dir, "dap.sock"))}}
+                Set-Content -LiteralPath {{Quote(Path.Combine(dir, EndpointFile))}} -Value $process.Endpoint
+            }
+            catch {
+                Set-Content -LiteralPath {{Quote(Path.Combine(dir, ErrorFile))}} -Value "$_"
+                exit 1
+            }
+
+            """);
+        return StartProcess(pwshPath, script, cwd: null, env: null);
+    }
+
+    private static EndPoint GetEnabledEndPoint(Process process, string dir, CancellationToken cancellationToken)
+    {
+        process.WaitForExitAsync(cancellationToken).GetAwaiter().GetResult();
+        string endpoint = Path.Combine(dir, EndpointFile);
+        if (File.Exists(endpoint))
+        {
+            return DapSocket.Parse(File.ReadAllText(endpoint).Trim());
+        }
+        string error = Path.Combine(dir, ErrorFile);
+        throw new InvalidOperationException(File.Exists(error)
+            ? File.ReadAllText(error).Trim()
+            : $"PowerConch exited with {process.ExitCode} before it attached to the process, see the debug output for its errors");
+    }
+
     private static EndPoint GetAttachEndPoint(JsonObject args)
     {
         // The one StartSubprocessSession gives the child session of a subprocess.
@@ -519,7 +644,7 @@ internal sealed class DapAdapter
         }
         if (args["port"] is not JsonNode port)
         {
-            throw new ArgumentException("The attach request needs the 'port' or 'unixSocketPath' Start-ConchDebugSession listens on");
+            throw new ArgumentException("The attach request needs a 'processId', or the 'port' or 'unixSocketPath' Start-ConchDebugSession listens on");
         }
         string address = args["address"]?.ToString() ?? "127.0.0.1";
         if (!IPAddress.TryParse(address, out IPAddress? ip))
@@ -552,16 +677,16 @@ internal sealed class DapAdapter
     }
 
     /// <summary>
-    /// A launch argument that is a name to search for or a path. A relative
-    /// path is from the cwd of the launch, like the script.
+    /// A launch or attach argument that is a name to search for or a path. A
+    /// relative path is from the cwd of the launch, like the script.
     /// </summary>
-    private static string GetNameOrPath(JsonObject args, string name, string defaultName, string? cwd)
+    private static string GetNameOrPath(JsonObject args, string command, string name, string defaultName, string? cwd)
     {
         string? value = args[name] switch
         {
             null => null,
             JsonValue v when v.TryGetValue(out string? s) => s,
-            _ => throw new ArgumentException($"The launch {name} must be a string"),
+            _ => throw new ArgumentException($"The {command} {name} must be a string"),
         };
         if (string.IsNullOrEmpty(value))
         {
@@ -594,7 +719,7 @@ internal sealed class DapAdapter
             }
         }
         throw new InvalidOperationException(
-            $"Failed to find '{name}' in the PATH, install PowerShell or set the launch option 'pwshPath'");
+            $"Failed to find '{name}' in the PATH, install PowerShell or set the option 'pwshPath'");
     }
 
     private static double GetConnectTimeout(JsonObject args, string command) => args["connectTimeout"] switch

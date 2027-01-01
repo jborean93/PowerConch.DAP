@@ -138,7 +138,8 @@ internal sealed partial class DapSession
                         throw new InvalidOperationException("This PowerShell process can only launch a script, use Start-ConchDebugSession in the one to attach to");
                     }
                     SetInjectScriptBlockSource(args, "attach");
-                    AttachProcess(AttachTarget);
+                    _terminalPrompt = args.GetBool("attach", "terminalPrompt", defaultValue: false);
+                    AttachProcess(AttachTarget, (string?)args[DapContract.SubprocessEndpointArgument]);
                     Respond(request);
                     break;
 
@@ -207,7 +208,12 @@ internal sealed partial class DapSession
 
                 case "disconnect":
                     // An attached process keeps running, the session detaches once this returns.
-                    if (!_attached)
+                    if (_attached)
+                    {
+                        // While the client still types the key that ends it.
+                        EndPromptRead();
+                    }
+                    else
                     {
                         StopScript();
                     }

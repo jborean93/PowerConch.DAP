@@ -24,11 +24,37 @@ internal static class RunspaceOpenHook
 
     private static readonly object s_lock = new();
     private static readonly ConditionalWeakTable<Runspace, object?> s_watched = [];
+    // Runspaces that are part of the debugger, like the one of its prompt.
+    private static readonly ConditionalWeakTable<Runspace, object?> s_ignored = [];
     private static Listener? s_listener;
     private static Func<IReadOnlyList<Runspace>>? s_getRunspaces;
     private static volatile Action<Runspace>? s_callback;
 
     public static bool IsInstalled => s_callback is not null;
+
+    /// <summary>Never calls back with the runspace, must be called before it is opened.</summary>
+    public static void Ignore(Runspace runspace) => s_ignored.AddOrUpdate(runspace, null);
+
+    public static bool IsIgnored(Runspace runspace) => s_ignored.TryGetValue(runspace, out _);
+
+    /// <summary>
+    /// The local runspaces that are already open. Get them once installed, one
+    /// that opens in between is then also called back with.
+    /// </summary>
+    public static IReadOnlyList<Runspace> GetOpened()
+    {
+        List<Runspace> opened = [];
+        foreach (Runspace runspace in s_getRunspaces?.Invoke() ?? [])
+        {
+            if (runspace.GetType().Name == "LocalRunspace"
+                && runspace.RunspaceStateInfo.State == RunspaceState.Opened
+                && !IsIgnored(runspace))
+            {
+                opened.Add(runspace);
+            }
+        }
+        return opened;
+    }
 
     /// <summary>Starts calling back, returns why it cannot if the hook failed.</summary>
     public static string? Install(Action<Runspace> callback)
@@ -76,6 +102,7 @@ internal static class RunspaceOpenHook
         {
             if (runspace.GetType().Name == "LocalRunspace"
                 && runspace.RunspaceStateInfo.State == RunspaceState.BeforeOpen
+                && !IsIgnored(runspace)
                 && s_watched.TryAdd(runspace, null))
             {
                 runspace.StateChanged += OnStateChanged;

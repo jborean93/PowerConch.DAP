@@ -21,6 +21,10 @@ Debug PowerShell scripts from any editor that supports the Debug Adapter Protoco
 
 Connects to a waiting editor to debug a script in this PowerShell session.
 
+### [Enable-ConchDebugProcess](Enable-ConchDebugProcess.md)
+
+Makes another PowerShell process listen for an editor to attach.
+
 ### [Start-ConchDebugSession](Start-ConchDebugSession.md)
 
 Lets an editor attach to this PowerShell session and debug it.

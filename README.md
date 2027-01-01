@@ -102,7 +102,34 @@ An editor that cannot open terminals uses `internalConsole` by default.
 
 ## Debugging an open PowerShell session
 
-Run `Start-ConchDebugSession` in the PowerShell session to debug, it listens in the background so the session can still be used:
+Have the editor send an `attach` request with the id of the PowerShell process, `$PID` in that session:
+
+```json
+{
+    "request": "attach",
+    "processId": 1234
+}
+```
+
+Nothing has to be run in the process first, the adapter starts a hidden PowerShell that connects to it like `Enter-PSHostProcess` and loads the module in it.
+It must be PowerShell 7.4 or newer and run as the same user.
+What it is running carries on and stops at the editor's breakpoints, also in a function or loop that started before the editor attached.
+
+An editor can run `powerconch-dap processes` to get the processes that can be attached to as JSON:
+
+```json
+{
+    "processes": [
+        { "processId": 1234, "name": "pwsh", "commandLine": "pwsh -NoLogo", "parents": [1200, 1], "isJob": false }
+    ],
+    "selected": null
+}
+```
+
+Add `--within` and a process id, like the one of a terminal's shell, for only that process and those started from it, the innermost first and `Start-Job` processes last.
+`selected` is then the `processId` of the one that reads the terminal, the innermost when they are nested, or `null` when the user has to choose.
+
+A session can also listen on a port or socket for the editor, it does so in the background so the session can still be used:
 
 ```powershell
 Start-ConchDebugSession 5678
@@ -117,7 +144,7 @@ Then have the editor send an `attach` request with the same port:
 }
 ```
 
-Anything run in that session from then on stops at the editor's breakpoints.
+All the runspaces of the process are debugged, those already open and any opened later, each only stops at a breakpoint or when it is paused.
 Disconnecting leaves the session and what it is running alone, and the editor can attach again later.
 
 To debug a script from its start, or one that something else runs, add this to the top of it.
@@ -131,27 +158,37 @@ Start-ConchDebugSession 5678 -Wait
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `port` | Required unless `unixSocketPath` is set | The port `Start-ConchDebugSession` listens on. |
+| `processId` | | The id of the process to attach to, a number or a string. For a process that is not PowerShell, like the bash of a terminal, it is the PowerShell run in it. One of `processId`, `port` or `unixSocketPath` is required. |
+| `pwshPath` | `pwsh` | The PowerShell that connects to the `processId`, the same as the [launch option](#launch-options). |
+| `modulePath` | `PowerConch.DAP` | The PowerConch.DAP module to load in the `processId`, the same as the [launch option](#launch-options). |
+| `terminalPrompt` | `false` | Show a prompt in the terminal of the process while its console is stopped, see below. |
+| `port` | | The port `Start-ConchDebugSession` listens on. |
 | `address` | `127.0.0.1` | The IP address it listens on. |
 | `unixSocketPath` | | The Unix domain socket it listens on, instead of a port. |
 | `connectTimeout` | `30` | The seconds to wait to connect. |
+| `subProcess` | `true` | Also debug any child PowerShell processes started while attached, not those already running. They are not debugged with an `address` of another computer. |
 | `injectScriptBlockSource` | `true` | The same as the [launch option](#launch-options). |
+
+With `terminalPrompt` the terminal has the same prompt as a launched script while what was run in it is stopped.
+The prompt can only end once it reads a key, so the editor must handle the `powerconch/sendKeyPress` event by typing one in that terminal.
+Without an editor that does, the script only resumes once a key is pressed there.
+The other runspaces of the process never have a prompt, use the editor's debug console for them.
 
 ## Not supported yet
 
 - Expanding objects, arrays and hashtables, they are shown as text
 - Changing the value of a variable from the editor's variables view
 - Conditional, hit count, log and exception breakpoints
-- Attaching to a PowerShell process that has not run `Start-ConchDebugSession`
-- Debugging the PowerShell processes, like `Start-Job`, started by a session that was attached to
-- Runspaces that were already open when `Start-ConchDebugSession` was run, other than the one it was run in
 
 ## Known issues
 
+- Breakpoints are not hit in a `ForEach-Object -Parallel` or `Start-ThreadJob` block that was already running when the editor attached, they are in the next one that starts
+- A runspace that is already at a `[DBG]` prompt when the editor attaches must be continued there first, a message is shown in the debug console
+- An active `Debug-Runspace` or `Debug-Job` no longer gets the stops of its runspace while an editor is attached
 - Breakpoints are not hit in script blocks run by `ForEach-Object -Parallel`, `Start-ThreadJob`, `Start-Job` or `pwsh { }` when another block has exactly the same text. A message is shown in the debug console when this happens
 - `Debug-Runspace` and `Debug-Job` cannot be used on a runspace or job that is already being debugged
 - The terminal prompt while stopped is only for the script's own process, use the debug console for the PowerShell processes it starts
-- `DOTNET_STARTUP_HOOKS` is set while a script runs so the PowerShell processes it starts can be debugged, set `subProcess` to `false` if that causes problems
+- `DOTNET_STARTUP_HOOKS` is set while a script runs, or in a process while it is attached to, so the PowerShell processes it starts can be debugged, set `subProcess` to `false` if that causes problems
 
 ## Building
 

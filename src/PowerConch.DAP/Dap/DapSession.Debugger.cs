@@ -30,6 +30,11 @@ internal sealed partial class DapSession
         "DebuggerStop",
         BindingFlags.NonPublic | BindingFlags.Instance);
 
+    // See GetEngineDebugger.
+    private static readonly PropertyInfo? s_executionContextProperty = typeof(Runspace).GetProperty(
+        "GetExecutionContext",
+        BindingFlags.NonPublic | BindingFlags.Instance);
+
     private static readonly StringComparer s_pathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
@@ -67,6 +72,8 @@ internal sealed partial class DapSession
         public Runspace? Runspace { get; }
         /// <summary>The launched script's runspace, its frames are cut to the script's.</summary>
         public bool IsMain { get; }
+        /// <summary>The console's runspace, what is typed at the prompt of a stop runs with its host.</summary>
+        public bool IsConsole { get; set; }
 
         public EventHandler<DebuggerStopEventArgs>? StopHandler { get; set; }
         public EventHandler<RunspaceStateEventArgs>? StateHandler { get; set; }
@@ -102,6 +109,8 @@ internal sealed partial class DapSession
     private bool _debugging;
     // Attached to this process rather than launched a script, see AttachTarget.
     private bool _attached;
+    // The terminalPrompt attach argument, the client can type the key that ends the prompt, see SendKeyPressEvent.
+    private bool _terminalPrompt;
     private IDisposable? _subprocessEnvironment;
     // The clientID of the initialize request, the client the session talks to.
     private string? _clientId;
@@ -214,7 +223,7 @@ internal sealed partial class DapSession
         {
             CaptureConsoleHost();
         }
-        DebugThread main = new(runspaceId, ordinal: 1, "Main", debugger, runspace: null, isMain: true);
+        DebugThread main = new(runspaceId, ordinal: 1, "Main", debugger, runspace: null, isMain: true) { IsConsole = true };
         lock (_debugLock)
         {
             _scriptPath = scriptPath;
@@ -250,7 +259,7 @@ internal sealed partial class DapSession
     }
 
     /// <summary>Starts debugging the runspaces of this process, the first runspace opened has the first frame ids.</summary>
-    private void AttachProcess(AttachTarget target)
+    private void AttachProcess(AttachTarget target, string? subprocessEndpoint)
     {
         lock (_debugLock)
         {
@@ -261,6 +270,13 @@ internal sealed partial class DapSession
         WarnIfHostStopsNotOwned();
         WarnIfNoScriptTextSource();
         target.Attach(this);
+
+        // The pwsh processes started from now are debugged as child sessions until this one detaches. They do not get
+        // the terminal, a job's banner could be written over the line being typed at the console's prompt.
+        if (subprocessEndpoint is not null)
+        {
+            _subprocessEnvironment = SubprocessDebugger.EnableForChildren(subprocessEndpoint, terminal: null);
+        }
     }
 
     // Without the field the host's own stop handlers, other than ConsoleHost's, run too.
@@ -346,7 +362,7 @@ internal sealed partial class DapSession
 
     internal void OnRunspaceOpened(Runspace runspace)
     {
-        if (runspace.Debugger is not Debugger debugger)
+        if (GetEngineDebugger(runspace) is not Debugger debugger)
         {
             return;
         }
@@ -383,7 +399,32 @@ internal sealed partial class DapSession
             }
         };
         runspace.AvailabilityChanged += thread.BusyHandler;
+        // One that was already open can have a pipeline running, or have closed before the handler was added.
+        lock (_debugLock)
+        {
+            DisableServerStops(thread, runspace);
+        }
+        if (runspace.RunspaceStateInfo.State is RunspaceState.Closed or RunspaceState.Broken)
+        {
+            RemoveThread(thread);
+            return;
+        }
+        if (debugger.InBreakpoint)
+        {
+            SendOutput("console", $"PowerConch: runspace {runspace.Id} '{runspace.Name}' is already stopped in another debugger, like the [DBG] prompt of its terminal, continue it there to debug it here\n");
+        }
         SendEvent("thread", new JsonObject { ["reason"] = "started", ["threadId"] = thread.Id });
+    }
+
+    // shortcut: Runspace.Debugger of a remoting server that is already running, like a job's, is the debugger that wraps
+    // the one that stops, which is only in the runspace's internal execution context. Use Runspace.Debugger once it has
+    // a public way to get it.
+    private static Debugger? GetEngineDebugger(Runspace runspace)
+    {
+        object? context = s_executionContextProperty?.GetValue(runspace);
+        return context?.GetType()
+            .GetProperty("Debugger", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            ?.GetValue(context) as Debugger ?? runspace.Debugger;
     }
 
     /// <summary>
@@ -401,18 +442,7 @@ internal sealed partial class DapSession
                 {
                     return;
                 }
-                // A remoting server's debugger, like a job's, subscribes after ours and with RemoteScript it waits at
-                // every stop for its client to debug it, which never does, Receive-Job does not.
-                if (runspace.Debugger is Debugger server && !ReferenceEquals(server, thread.Debugger)
-                    && (server.DebugMode & DebugModes.RemoteScript) != 0)
-                {
-                    if (thread.ServerDebugger is null)
-                    {
-                        thread.ServerDebugger = server;
-                        thread.ServerDebugMode = server.DebugMode;
-                    }
-                    server.SetDebugMode(server.DebugMode & ~DebugModes.RemoteScript);
-                }
+                DisableServerStops(thread, runspace);
                 // A runspace that is used again, like those of ForEach-Object -Parallel, has its breakpoints cleared.
                 if (thread.Breakpoints.Values.Any(l => l.Any(b => thread.Debugger.GetBreakpoint(b.Id) is null)))
                 {
@@ -436,6 +466,22 @@ internal sealed partial class DapSession
         catch (Exception)
         {
             // The pipeline runs like it would have without the debugger.
+        }
+    }
+
+    // Must be called with _debugLock. A remoting server's debugger, like a job's, subscribes after ours and with
+    // RemoteScript it waits at every stop for its client to debug it, which never does, Receive-Job does not.
+    private static void DisableServerStops(DebugThread thread, Runspace runspace)
+    {
+        if (runspace.Debugger is Debugger server && !ReferenceEquals(server, thread.Debugger)
+            && (server.DebugMode & DebugModes.RemoteScript) != 0)
+        {
+            if (thread.ServerDebugger is null)
+            {
+                thread.ServerDebugger = server;
+                thread.ServerDebugMode = server.DebugMode;
+            }
+            server.SetDebugMode(server.DebugMode & ~DebugModes.RemoteScript);
         }
     }
 
@@ -646,8 +692,9 @@ internal sealed partial class DapSession
 
         // The console's prompt, see DapSession.Prompt.cs, or else a banner in a terminal saying to use the client, and
         // the client is told so in the stop, it shows that with the thread, like the Call Stack of VSCode.
-        bool prompt = IsPromptAvailable();
-        bool banner = !prompt && NoPromptBanner.IsAvailable;
+        // An attached process that prompts has none, the console can be reading a line where it would be written.
+        bool prompt = IsPromptAvailable(thread);
+        bool banner = !prompt && !(_attached && _terminalPrompt) && NoPromptBanner.IsAvailable;
         JsonObject stopped = new()
         {
             ["reason"] = reason,

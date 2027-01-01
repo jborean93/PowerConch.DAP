@@ -414,7 +414,7 @@ Function Get-FromProfile { 'function' }
     }
 
     It "Fails an attach <Case>" -ForEach @(
-        @{ Case = 'without a port'; Arguments = @{}; Message = "The attach request needs the 'port' or 'unixSocketPath' Start-ConchDebugSession listens on" }
+        @{ Case = 'without a port'; Arguments = @{}; Message = "The attach request needs a 'processId', or the 'port' or 'unixSocketPath' Start-ConchDebugSession listens on" }
         @{ Case = 'to a host name'; Arguments = @{ port = 5678; address = 'localhost' }; Message = "The attach address 'localhost' is not an IP address" }
         @{ Case = 'to a port out of range'; Arguments = @{ port = 99999 }; Message = 'The attach port must be a number from 1 to 65535' }
         @{ Case = 'to a socket nothing listens on'; Arguments = @{ unixSocketPath = '/does/not/exist'; connectTimeout = 2 }; Message = '*' }

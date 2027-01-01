@@ -512,10 +512,19 @@ Function Start-DapAttach {
 
         [Parameter()]
         [string]
-        $ClientId = 'test'
+        $ClientId = 'test',
+
+        # The client starts a child session for each pwsh the process starts.
+        [Parameter()]
+        [switch]
+        $StartDebugging
     )
 
-    $null = Invoke-DapRequest -Session $Session -Command initialize -Arguments @{ adapterID = 'powerconch'; clientID = $ClientId }
+    $null = Invoke-DapRequest -Session $Session -Command initialize -Arguments @{
+        adapterID = 'powerconch'
+        clientID = $ClientId
+        supportsStartDebuggingRequest = [bool]$StartDebugging
+    }
     $attach = Invoke-DapRequest -Session $Session -Command attach -Arguments $Arguments
     if (-not $attach.success) {
         throw "Attach failed: $($attach.message)"

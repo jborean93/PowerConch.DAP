@@ -35,7 +35,7 @@ The `Start-ConchDebugSession` cmdlet listens for an editor to attach and debug w
 It listens in the background until the process ends, so by default it returns straight away and the editor can attach at any time.
 Use `-Wait` to only carry on once the editor has attached and set its breakpoints.
 
-The runspace it is run in and any runspace opened afterwards can be debugged.
+All the runspaces of the process can be debugged, the ones already open and any opened afterwards.
 Disconnecting the editor leaves the session running and it can be attached to again.
 Running the cmdlet again for the same port or socket keeps the current listener, so it can stay in a script that is run more than once.
 
@@ -180,4 +180,5 @@ There is no authentication, anyone who can connect can run any code as the curre
 ## RELATED LINKS
 
 - [Connect-ConchDebugSession](./Connect-ConchDebugSession.md)
+- [Enable-ConchDebugProcess](./Enable-ConchDebugProcess.md)
 - [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)

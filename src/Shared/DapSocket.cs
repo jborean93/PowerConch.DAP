@@ -34,6 +34,15 @@ internal static class DapSocket
             $"The endpoint '{value}' is not a port, an IP address and port like 127.0.0.1:5678, or unix:<path>");
     }
 
+    /// <summary>What Parse reads for a client on this computer to connect to what listens on the endpoint.</summary>
+    public static string Format(EndPoint endpoint) => endpoint switch
+    {
+        UnixDomainSocketEndPoint => UnixPrefix + endpoint,
+        IPEndPoint ip when ip.Address.Equals(IPAddress.Any) => new IPEndPoint(IPAddress.Loopback, ip.Port).ToString(),
+        IPEndPoint ip when ip.Address.Equals(IPAddress.IPv6Any) => new IPEndPoint(IPAddress.IPv6Loopback, ip.Port).ToString(),
+        _ => endpoint.ToString()!,
+    };
+
     public static Socket Listen(EndPoint endpoint)
     {
         Socket socket = Create(endpoint);

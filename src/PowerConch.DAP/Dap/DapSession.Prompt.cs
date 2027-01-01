@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Host;
@@ -14,7 +15,9 @@ namespace PowerConch.DAP;
 
 /// <summary>
 /// The console's PSReadLine prompt while threads of a launched script are
-/// stopped in a terminal. PSReadLine reads in a runspace of its own on its
+/// stopped in a terminal. In an attached process it is only for the console's
+/// thread, the console can be reading its own prompt while the others are
+/// stopped. PSReadLine reads in a runspace of its own on its
 /// own thread, with the console's host, a stopped thread only runs the work
 /// queued to it like a stop without a prompt. A line typed runs in the
 /// stopped frame of the thread the prompt is for, the last one that stopped,
@@ -55,7 +58,26 @@ internal sealed partial class DapSession
         }
     }
 
-    private bool IsPromptAvailable() => _consoleHost is not null && !_attached && StopPrompt.IsTerminal && StopPrompt.Load();
+    /// <summary>Called on the stopped thread.</summary>
+    private bool IsPromptAvailable(DebugThread thread)
+    {
+        if (_attached)
+        {
+            // The console opens the first runspace, others can have its host.
+            if (!_terminalPrompt || thread.Runspace?.Id != 1)
+            {
+                return false;
+            }
+            if (_consoleHost is null)
+            {
+                CaptureConsoleHost();
+            }
+            thread.IsConsole = _consoleHost is not null;
+            // A key handler or tab completion runs on the console's thread while it reads a line.
+            return thread.IsConsole && StopPrompt.IsTerminal && StopPrompt.Load() && !StopPrompt.IsReading();
+        }
+        return _consoleHost is not null && StopPrompt.IsTerminal && StopPrompt.Load();
+    }
 
     /// <summary>Called on the stopped thread, the prompt is for it from now.</summary>
     private void AddPromptTarget(DebugThread thread)
@@ -109,6 +131,23 @@ internal sealed partial class DapSession
             _promptEnded = true;
             CancelPromptRead();
             Monitor.PulseAll(_promptLock);
+        }
+    }
+
+    /// <summary>
+    /// Ends the prompt before the client is gone and gives it a moment to type
+    /// the key a read waits for, the stopped thread cannot resume until then.
+    /// </summary>
+    private void EndPromptRead()
+    {
+        EndPrompt();
+        Stopwatch waited = Stopwatch.StartNew();
+        lock (_promptLock)
+        {
+            while (_promptTarget is not null && s_exitTimeout - waited.Elapsed is TimeSpan left && left > TimeSpan.Zero)
+            {
+                Monitor.Wait(_promptLock, left);
+            }
         }
     }
 
@@ -175,7 +214,7 @@ internal sealed partial class DapSession
 
     private void PromptOnce(DebugThread target, CancellationToken token)
     {
-        string? prompt = RunOnStopped(target, () => target.IsMain ? StopPrompt.GetPrompt() : $"[runspace {target.Id}] {StopPrompt.GetPrompt()}");
+        string? prompt = RunOnStopped(target, () => target.IsConsole ? StopPrompt.GetPrompt() : $"[runspace {target.Id}] {StopPrompt.GetPrompt()}");
         if (prompt is null)
         {
             return;
@@ -214,7 +253,7 @@ internal sealed partial class DapSession
         if (!string.IsNullOrWhiteSpace(line))
         {
             int width = GetConsoleWidth();
-            string? output = RunOnStopped(target, () => target.IsMain ? RunConsoleLine(line) : FormatLine(line, width));
+            string? output = RunOnStopped(target, () => target.IsConsole ? RunConsoleLine(line) : FormatLine(line, width));
             if (!string.IsNullOrEmpty(output))
             {
                 Console.Out.Write(output);
@@ -262,6 +301,7 @@ internal sealed partial class DapSession
             "The tab completion of the stopped frame"));
 
         Runspace runspace = RunspaceFactory.CreateRunspace(_consoleHost, iss);
+        RunspaceOpenHook.Ignore(runspace);
         runspace.Open();
         _promptRunspace = runspace;
         return runspace;

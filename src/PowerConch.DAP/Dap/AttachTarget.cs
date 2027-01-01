@@ -45,7 +45,7 @@ internal sealed class AttachTarget
             _session = session;
             IEnumerable<Runspace> opened = _runspaces
                 .Select(r => r.Key)
-                .Where(r => r.RunspaceStateInfo.State == RunspaceState.Opened)
+                .Where(r => r.RunspaceStateInfo.State == RunspaceState.Opened && !RunspaceOpenHook.IsIgnored(r))
                 .OrderBy(r => r.Id);
             foreach (Runspace runspace in opened)
             {
